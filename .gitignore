@@ -33,3 +33,4 @@ mmap_generate_*.h
 # ── 二进制产物 ───────────────────────────────────────────────────────
 *.bin
 !third_party/blufi_app/bin/blufi_app.bin
+dependencies.lock
