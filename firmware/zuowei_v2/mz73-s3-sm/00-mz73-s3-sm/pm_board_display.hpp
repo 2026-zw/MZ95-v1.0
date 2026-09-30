@@ -8,7 +8,6 @@
 #include "app_pages.h"
 #include "page_chat_gif.h"
 #include "app_toast.h"
-#include "weather_service.hpp"
 #include "application.h"
 #include "settings.h"
 #include "esp_timer.h"
@@ -139,16 +138,6 @@ public:
           pm_on_action(pm_, &PmBoardDisplay::OnPageResult, this);
           pm_push(pm_, app_page(APP_PAGE_CHAT_GIF));
 
-          esp_timer_create_args_t update_args = {
-              .callback = &PmBoardDisplay::UpdateTimerCallback,
-              .arg = this,
-              .dispatch_method = ESP_TIMER_TASK,
-              .name = "pm_update_timer",
-              .skip_unhandled_events = true,
-          };
-          esp_timer_create(&update_args, &update_timer_);
-          esp_timer_start_periodic(update_timer_, 1000000);
-
         }
 
 #ifdef CONFIG_MZ73_DUAL_LCD
@@ -191,7 +180,6 @@ public:
 #ifdef CONFIG_MZ73_DUAL_LCD
         if (pm_2_) { pm_destroy(pm_2_); pm_2_ = nullptr; }
 #endif
-        if (update_timer_) { esp_timer_stop(update_timer_); esp_timer_delete(update_timer_); }
         if (idle_timer_) { esp_timer_stop(idle_timer_); esp_timer_delete(idle_timer_); }
         if (pm_) pm_destroy(pm_);
     }
@@ -333,7 +321,6 @@ public:
 
 private:
     pm_t* pm_ = nullptr;
-    esp_timer_handle_t update_timer_ = nullptr;
     esp_timer_handle_t idle_timer_ = nullptr;
 
 #ifdef CONFIG_MZ73_DUAL_LCD
@@ -342,56 +329,6 @@ private:
     lv_display_t* display_2_ = nullptr;
     pm_t* pm_2_ = nullptr;
 #endif
-
-    void StartUpdateTimer() {
-        if (update_timer_) esp_timer_start_periodic(update_timer_, 1000000);
-    }
-
-    void StopUpdateTimer() {
-        if (update_timer_) esp_timer_stop(update_timer_);
-    }
-
-    static void UpdateTimerCallback(void* arg) {
-        auto* self = static_cast<PmBoardDisplay*>(arg);
-        self->PostTimeWeatherUpdate();
-    }
-
-    void PostTimeWeatherUpdate() {
-        if (!pm_) return;
-
-        auto* ws = WeatherService::GetInstance();
-
-        time_t now = time(nullptr);
-        struct tm* t = localtime(&now);
-        app_time_event_t te;
-        strftime(te.time, sizeof(te.time), "%H:%M", t);
-        snprintf(te.date, sizeof(te.date), "%d年%d月%d日",
-                 t->tm_year + 1900, t->tm_mon + 1, t->tm_mday);
-        const char* weekdays[] = {"星期日", "星期一", "星期二", "星期三", "星期四", "星期五", "星期六"};
-        snprintf(te.weekday, sizeof(te.weekday), "%s", weekdays[t->tm_wday]);
-        app_cache_time(&te);
-        pm_send_event(pm_, APP_EVT_TIME_UPDATE, &te, sizeof(te));
-
-        std::string weather = ws->GetWeather();
-        std::string temp = ws->GetTemperature();
-        if (!weather.empty() && weather != "—" && !temp.empty()) {
-            app_weather_event_t we;
-            snprintf(we.weather, sizeof(we.weather), "%s", weather.c_str());
-            snprintf(we.temp, sizeof(we.temp), "%s", temp.c_str());
-            snprintf(we.city, sizeof(we.city), "%s", ws->GetWeatherData().city.c_str());
-            app_cache_weather(&we);
-            pm_send_event(pm_, APP_EVT_WEATHER_UPDATE, &we, sizeof(we));
-        }
-
-        LunarDate lunar = ws->GetLunarDate();
-        if (lunar.year > 0) {
-            app_lunar_event_t le;
-            std::string lunar_str = lunar.ToString();
-            snprintf(le.lunar_date, sizeof(le.lunar_date), "%s", lunar_str.c_str());
-            app_cache_lunar(&le);
-            pm_send_event(pm_, APP_EVT_LUNAR_UPDATE, &le, sizeof(le));
-        }
-    }
 
     static void IdleTimerCallback(void* arg) {
     }

@@ -12,8 +12,6 @@ extern "C" {
 /* ── Events ──────────────────────────────────────────────── */
 
 #define APP_EVT_TIME_UPDATE       1
-#define APP_EVT_WEATHER_UPDATE    2
-#define APP_EVT_LUNAR_UPDATE      3
 
 #define APP_EVT_CHAT_MESSAGE      10
 #define APP_EVT_EMOTION_CHANGE    11
@@ -46,14 +44,11 @@ extern "C" {
 
 /* ── Lock screen styles ── */
 
-#define APP_LOCK_STYLE_WEATHER  0
 #define APP_LOCK_STYLE_VPG      1
 
 /* ── Event data structs ── */
 
 typedef struct { char time[16]; char date[43]; char weekday[16]; } app_time_event_t;
-typedef struct { char weather[32]; char temp[16]; char city[32]; } app_weather_event_t;
-typedef struct { char lunar_date[32]; } app_lunar_event_t;
 typedef struct { char role[16]; char text[224]; } app_chat_msg_t;
 typedef struct { char emotion[32]; } app_emotion_event_t;
 typedef struct { int state; } app_state_event_t;
@@ -71,15 +66,9 @@ typedef struct {
     char time[16];
     char date[43];
     char weekday[16];
-    char weather[32];
-    char temp[16];
-    char city[32];
-    char lunar_date[32];
 } app_display_state_t;
 
 void app_cache_time(const app_time_event_t *te);
-void app_cache_weather(const app_weather_event_t *we);
-void app_cache_lunar(const app_lunar_event_t *le);
 const app_display_state_t *app_get_display_state(void);
 
 void app_ble_status_update(bool connected, bool advertising);

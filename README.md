@@ -101,9 +101,8 @@
 - 关机动作：拉低 `MCU_SLEEP`(GPIO1) 让硬件断电，3 秒未断电则兜底进 deep sleep；
 - 任何用户操作（按键/触摸/唤醒词/配网页面请求/闹钟）都会 `NotifyUserActivity()` 重新计时。
 
-### 3.5 天气 / 闹钟 / MCP
+### 3.5 闹钟 / MCP
 
-- 天气：`weather_service.cc` + `xinzhi_weather_api.c`（心知天气 API），在板级构造时 `Init()`（`mz95-v1.0.cc:399`）。
 - 闹钟：`firmware/_common_v2/mcp/mcp_alarm.hpp`，按键单击可停止响铃。
 - 设备控制走 **MCP**（`CONFIG_IOT_PROTOCOL_MCP=y`），另有 `mcp_aec_controller.hpp`、`mcp_ota_checker.hpp` 两个板级 MCP 扩展。
 
@@ -287,7 +286,6 @@ python gif_to_vpg.py boot.vpg firmware/zuowei_v2/mz95-v1.0/boot_vpg.c boot_vpg
 - **NERTC 未启用**：`components/nertc_sdk`、`components/nertc_wake_up`、`main/protocols/nertc_protocol.cc` 都还在仓库里，但本板级默认关闭（`# CONFIG_CONNECTION_TYPE_NERTC is not set`），且 CMake 只允许 `mz73-s3-sm` 启用（`main/CMakeLists.txt:105`）。
 - **BLE 在线换表情入口未接线**：`components/ble_vpg_receiver` / `components/vpg_http_download` 组件已就绪，但 `app_init_ble_vpg()`（`components/app_pages/src/app_pages.c:4`）在当前固件里没有活跃调用者 —— 想换表情目前还得重新编译。
 - **`config.h` 里部分引脚是预留**：`VBAT_DET_GPIO`(8)、`I2C_SCL/SDA_GPIO`(46/45) 有定义但固件未使用，因此**当前没有电量百分比显示**。
-- **有"编进去但没人引用"的素材**：`components/app_pages/assets/images/png_*.c`、`font_qweather_icons` 等只被 `bak/` 或 mz73 板引用，仍会被 `GLOB` 编入，白占 Flash。
 - **CI 未适配本产品**：`.github/workflows/build.yml` 仍是上游那套"按 `main/boards/*/config.json` 列变体"的矩阵流程，本产品请按 §5.2 的 `build.cfg` 方式编译。
 - `sdkconfig.defaults.board` 与 `sdkconfig` 的表情集不一致（见 §3.2），后续统一时注意不要把 `sdkconfig` 弄丢（见 §5.3）。
 

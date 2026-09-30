@@ -534,6 +534,95 @@ endchoice
 
 endmenu
 
+menu "Power Management (电源管理)"
+
+config POWER_MANAGEMENT_ENABLE
+    bool "Enable battery monitor (电池电压/电量监控)"
+    default y
+    help
+        打开后会按 1 秒周期采样电池电压（VBAT_DET 分压脚），
+        并按 POWER_LOG_INTERVAL_SECONDS 周期打印电量日志，
+        同时给状态栏电池图标和 MCP 设备状态提供电量。
+        硬件要求：板子有电池分压采样脚（mz95-v1.0: VBAT_DET = GPIO8 = ADC1_CH7）。
+
+config POWER_LOG_INTERVAL_SECONDS
+    int "Battery log interval (seconds)"
+    depends on POWER_MANAGEMENT_ENABLE
+    range 1 3600
+    default 10
+    help
+        电量日志打印周期，默认 10 秒一条。
+        日志格式：raw=ADC原始值 pin=引脚mV vbat=折算电池mV level=百分比 src=电源来源
+
+choice BATTERY_FULL_VOLTAGE
+    prompt "Battery full-charge voltage (电池满充电压)"
+    depends on POWER_MANAGEMENT_ENABLE
+    default BATTERY_FULL_4V35
+    help
+        用来把电压折算成百分比：整条放电曲线按满充电压等比缩放。
+        mz95-v1.0 板载充电 IC 是 LGS4056HDA-4.35（恒压 4.35V），所以默认 4.35V。
+        如果实测充满只到 4.2V（电芯是普通 4.2V 电芯），改成 4.2V。
+
+config BATTERY_FULL_4V35
+    bool "4.35V (LGS4056HDA-4.35)"
+
+config BATTERY_FULL_4V20
+    bool "4.20V (常规锂电)"
+
+endchoice
+
+config BATTERY_FULL_MV
+    int
+    default 4350 if BATTERY_FULL_4V35
+    default 4200 if BATTERY_FULL_4V20
+
+config BATTERY_LOW_VOLTAGE_SHUTDOWN
+    bool "Protect battery from over-discharge (低压保护自动关机)"
+    depends on POWER_MANAGEMENT_ENABLE
+    default y
+    help
+        电池供电时，若电压持续低于阈值（默认 3.3V 持续 10 秒）就整机断电，
+        避免锂电过放损坏。插着 DC/USB 时不判断。
+        采样值落在不可信区间（<2.0V，通常是没接电池或分压没焊）时不会关机。
+
+config BATTERY_LOW_VOLTAGE_MV
+    int "Low voltage threshold (mV)"
+    depends on BATTERY_LOW_VOLTAGE_SHUTDOWN
+    range 2800 3600
+    default 3300
+    help
+        低压保护阈值，默认 3300mV。
+
+config BATTERY_LOW_VOLTAGE_SECONDS
+    int "Low voltage duration before shutdown (seconds)"
+    depends on BATTERY_LOW_VOLTAGE_SHUTDOWN
+    range 3 120
+    default 10
+    help
+        电压连续低于阈值多少秒才真的关机，默认 10 秒（避免大音量瞬间压降误触发）。
+
+endmenu
+
+menu "G Sensor (SC7A20)"
+
+config GSENSOR_ENABLE
+    bool "Enable SC7A20 accelerometer (三轴加速度计)"
+    default y
+    help
+        mz95-v1.0 板载 SC7A20（U1），I2C 挂在 GPIO45/46。
+        打开后开机初始化并周期打印三轴加速度读数。
+
+config GSENSOR_LOG_INTERVAL_SECONDS
+    int "Accelerometer log interval (seconds)"
+    depends on GSENSOR_ENABLE
+    range 1 3600
+    default 3
+    help
+        加速度读数打印周期，默认 3 秒一条。
+        日志格式：SC7A20: X=..g Y=..g Z=..g G=..g（G 为合加速度，静止时应≈1.000g）。
+
+endmenu
+
 menu "Auto Shutdown (无操作自动关机)"
 
 config AUTO_SHUTDOWN_ENABLE

@@ -27,6 +27,8 @@
 #include "led/single_led.h"
 #include "mcp_aec_controller.hpp"
 #include "mcp_ota_checker.hpp"
+#include "mz95_power_manager.h"
+#include "sc7a20.h"
 #include "settings.h"
 #include "soc/gpio_num.h"
 #include "wifi_board.h"
@@ -58,6 +60,13 @@ private:
   // 用静态指针是为了让无捕获的触摸回调也能调用 NotifyUserActivity()。
   static AutoShutdownTimer *auto_shutdown_timer_;
 
+  // ---- 外部器件（I2C / ADC）----
+  // G sensor：SC7A20（驱动 sc7a20.h / sc7a20.cc，同厂已跑通那套的一比一复刻）
+  i2c_master_bus_handle_t i2c_bus_ = nullptr;
+  Sc7a20 *sc7a20_ = nullptr;
+  esp_timer_handle_t sc7a20_timer_ = nullptr;
+  Mz95PowerManager *power_manager_ = nullptr;  // 电池电压 / 外部电源 / 低压保护
+
 #if defined(CONFIG_USE_DEVICE_AEC)
   void ToggleRealtimeChatMode();
 #endif
@@ -68,6 +77,9 @@ private:
   void InitializeLcdDisplay();
   void InitializeBacklight();
   void InitializeMotors();
+  void InitializeGSensor();
+  void LogGSensor();
+  void InitializePowerManager();
   void InitializeAutoShutdown();
   bool IsDcInPowered();
   bool HasStationOnConfigAp();
@@ -88,4 +100,6 @@ public:
   virtual Display *GetDisplay() override;
   virtual Backlight *GetBacklight() override;
   virtual void OnStateChanged() override;
+  // 把电池电量/充电状态提供给状态栏图标和 MCP 设备状态
+  virtual bool GetBatteryLevel(int &level, bool &charging, bool &discharging) override;
 };

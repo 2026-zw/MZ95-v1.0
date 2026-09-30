@@ -13,7 +13,7 @@ void app_init_ble_vpg() {
 
 pm_t *app_pages_pm;
 pm_page_t *app_pages[APP_PAGE_COUNT];
-int app_lock_screen_style = APP_LOCK_STYLE_WEATHER;
+int app_lock_screen_style = APP_LOCK_STYLE_VPG;
 
 int app_pages_register_all(pm_t *pm) {
     if (!pm) return -1;
@@ -63,18 +63,6 @@ void app_cache_time(const app_time_event_t *te) {
     snprintf(s_display_state.time, sizeof(s_display_state.time), "%s", te->time);
     snprintf(s_display_state.date, sizeof(s_display_state.date), "%s", te->date);
     snprintf(s_display_state.weekday, sizeof(s_display_state.weekday), "%s", te->weekday);
-}
-
-void app_cache_weather(const app_weather_event_t *we) {
-    if (!we) return;
-    snprintf(s_display_state.weather, sizeof(s_display_state.weather), "%s", we->weather);
-    snprintf(s_display_state.temp, sizeof(s_display_state.temp), "%s", we->temp);
-    snprintf(s_display_state.city, sizeof(s_display_state.city), "%s", we->city);
-}
-
-void app_cache_lunar(const app_lunar_event_t *le) {
-    if (!le) return;
-    snprintf(s_display_state.lunar_date, sizeof(s_display_state.lunar_date), "%s", le->lunar_date);
 }
 
 const app_display_state_t *app_get_display_state(void) {

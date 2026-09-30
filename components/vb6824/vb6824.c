@@ -226,13 +226,15 @@ void __frame_send(vb6824_cmd_t cmd, uint8_t *data, uint16_t len){
         // ESP_LOGW(TAG, "write_bytes: %d", packet_len);
         uart_write_bytes(UART_NUM, packet, packet_len);
 
-        // DIAG(spk): 实际写入 UART 的帧。非 PCM 命令逐条打印，PCM 每 100 帧(约1s)打印一次。
+        // DIAG(spk): 实际写入 UART 的帧。非 PCM 命令逐条打印为 INFO；
+        // PCM 帧计数只打 DEBUG —— 默认 CONFIG_LOG_MAXIMUM_LEVEL=INFO，ESP_LOGD 会被编译掉，
+        // 不再每秒刷屏；需要时把日志级别开到 DEBUG 即可恢复。
         // 用途：确认 ESP→VB6824 发送通路是否真的在工作（喇叭无输出时定位是发送侧还是模块/喇叭侧）。
         static uint32_t s_tx_pcm_cnt = 0;
         if (cmd != VB6824_CMD_SEND_PCM) {
             ESP_LOGI(TAG, "tx cmd: %04x, len: %d", cmd, send_len);
         } else if ((++s_tx_pcm_cnt % 100) == 0) {
-            ESP_LOGI(TAG, "tx pcm frames: %lu", (unsigned long)s_tx_pcm_cnt);
+            ESP_LOGD(TAG, "tx pcm frames: %lu", (unsigned long)s_tx_pcm_cnt);
         }
         if(len == 0){
             return;

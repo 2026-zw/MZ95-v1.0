@@ -17,6 +17,7 @@
 #include "mz_touch.h"
 #include "pm_board_display.hpp"
 #include "widgets/label/lv_label.h"
+#include <cmath>
 #include <cstdio>
 
 #undef TAG
@@ -71,7 +72,12 @@ void Mz95V1Board::NotifyUserActivity() {
 
 // 原理图：VBUS --R6(1K)--> DC_IN/GPIO16(XTAL_32K_N) --R7(2K)--> GND。
 // 插入 DC/USB 时约 3.3V（高电平），拔掉时被 R7 拉到 0V。
+// 统一走电源管理器（同一个判据同时给自动关机和电量日志用）；
+// 电源管理器还没起来（或未使能）时退化成直接读 IO。
 bool Mz95V1Board::IsDcInPowered() {
+  if (power_manager_ != nullptr) {
+    return power_manager_->IsExternalPower();
+  }
   return gpio_get_level(DC_IN_GPIO) == DC_IN_ACTIVE_LEVEL;
 }
 
@@ -146,14 +152,17 @@ void Mz95V1Board::PowerOff() {
 }
 
 void Mz95V1Board::InitializeAutoShutdown() {
-  // DC/USB 插入检测脚：外部已有 R6/R7 分压，片内不再上下拉
-  gpio_config_t dc_conf = {};
-  dc_conf.pin_bit_mask = (1ULL << DC_IN_GPIO);
-  dc_conf.mode = GPIO_MODE_INPUT;
-  dc_conf.pull_up_en = GPIO_PULLUP_DISABLE;
-  dc_conf.pull_down_en = GPIO_PULLDOWN_DISABLE;
-  dc_conf.intr_type = GPIO_INTR_DISABLE;
-  gpio_config(&dc_conf);
+  // DC/USB 插入检测脚的配置/日志已经挪到电源管理器里（InitializePowerManager）；
+  // 这里只负责「无操作计时 + 怎么关」。
+  if (power_manager_ == nullptr) {
+    gpio_config_t dc_conf = {};
+    dc_conf.pin_bit_mask = (1ULL << DC_IN_GPIO);
+    dc_conf.mode = GPIO_MODE_INPUT;
+    dc_conf.pull_up_en = GPIO_PULLUP_DISABLE;
+    dc_conf.pull_down_en = GPIO_PULLDOWN_DISABLE;
+    dc_conf.intr_type = GPIO_INTR_DISABLE;
+    gpio_config(&dc_conf);
+  }
   ESP_LOGI(TAG, "DC_IN(GPIO%d) level=%d -> %s powered", DC_IN_GPIO,
            gpio_get_level(DC_IN_GPIO), IsDcInPowered() ? "DC/USB" : "battery");
 
@@ -175,6 +184,132 @@ void Mz95V1Board::InitializeAutoShutdown() {
   ESP_LOGW(TAG, "Auto shutdown is disabled by menuconfig");
 #endif
 }
+
+// ===================== G sensor：SC7A20 =====================
+//
+// 一比一复刻同厂已跑通 SC7A20 的实现：
+//   D:\mz83-klxj-s3\firmware\zuowei_v2\mz88-xn-s3\mz88_xn_s3.cc
+//      └─ Mz88XnS3Board::InitializeSc7a20()          （初始化流程照抄）
+//   D:\mz83-klxj-s3\main\boards\common\sc7a20.{h,cc} （驱动照抄本目录 sc7a20.*）
+// 那块板的注释里记了真机调试细节（"电机转动时电机 EMI 干扰 I2C 导致 Interrupt WDT"、
+// "实测：单次摇晃触发 5s"），可以确认这颗芯片在那套硬件上真的读出过数据。
+//
+// 与参考实现的差异只有一处，在下面标注了：
+//   参考实现后面接的是摇晃检测，这里按需求只做周期打印（X/Y/Z + 合加速度 G）；
+//   初始化流程、I2C 参数、寄存器、地址重试全部照抄。
+void Mz95V1Board::InitializeGSensor() {
+#ifdef CONFIG_GSENSOR_ENABLE
+  i2c_master_bus_config_t i2c_bus_config = {};
+  i2c_bus_config.i2c_port = GSENSOR_I2C_PORT;  // = I2C_NUM_1，与参考实现一致
+  i2c_bus_config.sda_io_num = I2C_SDA_GPIO;    // GPIO45
+  i2c_bus_config.scl_io_num = I2C_SCL_GPIO;    // GPIO46
+  i2c_bus_config.clk_source = I2C_CLK_SRC_DEFAULT;
+  i2c_bus_config.glitch_ignore_cnt = 7;
+  i2c_bus_config.flags.enable_internal_pullup = true;
+
+  esp_err_t ret = i2c_new_master_bus(&i2c_bus_config, &i2c_bus_);
+  if (ret != ESP_OK) {
+    ESP_LOGE(TAG, "Failed to init I2C bus: %s", esp_err_to_name(ret));
+    i2c_bus_ = nullptr;
+    return;
+  }
+  ESP_LOGI(TAG, "I2C bus initialized (SDA=%d, SCL=%d)", I2C_SDA_GPIO, I2C_SCL_GPIO);
+
+  ESP_LOGI(TAG, "Scanning I2C bus...");
+  for (uint8_t addr = 0x08; addr < 0x78; addr++) {
+    if (i2c_master_probe(i2c_bus_, addr, 100) == ESP_OK) {
+      ESP_LOGI(TAG, "  Found device at 0x%02X", addr);
+    }
+  }
+  ESP_LOGI(TAG, "I2C scan complete");
+
+  sc7a20_ = new Sc7a20(i2c_bus_);
+  if (!sc7a20_->Initialize()) {
+    ESP_LOGW(TAG, "SC7A20 not found at 0x18, trying 0x19...");
+    delete sc7a20_;
+    sc7a20_ = new Sc7a20(i2c_bus_, 0x19);
+    if (!sc7a20_->Initialize()) {
+      ESP_LOGE(TAG, "SC7A20 init failed, sensor not found");
+      delete sc7a20_;
+      sc7a20_ = nullptr;
+      return;
+    }
+  }
+
+  // ---- 本工程差异：参考实现这里接摇晃检测，我们只做周期打印 ----
+  esp_timer_create_args_t timer_args = {};
+  timer_args.callback = [](void *arg) { static_cast<Mz95V1Board *>(arg)->LogGSensor(); };
+  timer_args.arg = this;
+  timer_args.dispatch_method = ESP_TIMER_TASK;
+  timer_args.name = "sc7a20_timer";
+  timer_args.skip_unhandled_events = true;
+  ESP_ERROR_CHECK(esp_timer_create(&timer_args, &sc7a20_timer_));
+  ESP_ERROR_CHECK(esp_timer_start_periodic(
+      sc7a20_timer_, (uint64_t)CONFIG_GSENSOR_LOG_INTERVAL_SECONDS * 1000 * 1000));
+  ESP_LOGI(TAG, "SC7A20: logging every %d s", CONFIG_GSENSOR_LOG_INTERVAL_SECONDS);
+  LogGSensor();  // 开机先打一条
+#else
+  ESP_LOGW(TAG, "G sensor is disabled by menuconfig");
+#endif
+}
+
+void Mz95V1Board::LogGSensor() {
+  if (sc7a20_ == nullptr) {
+    return;
+  }
+  float x = 0.0f, y = 0.0f, z = 0.0f;
+  if (!sc7a20_->ReadAcceleration(x, y, z)) {
+    ESP_LOGW(TAG, "SC7A20: read failed (no new data, or no ACK on I2C)");
+    return;
+  }
+  const float g = sqrtf(x * x + y * y + z * z);
+  ESP_LOGI(TAG, "GSensor: X=%+.3fg Y=%+.3fg Z=%+.3fg G=%.3fg", x, y, z, g);
+}
+
+// --------------------------- 电源管理 ---------------------------
+//
+// 采样点：VBAT_DET(GPIO8=ADC1_CH7)，分压 R19 5.1K / R20 10K；
+// 外接电源判据：DC_IN(GPIO16)。
+// 三条策略：
+//   1) 每 1 秒采一次，每 10 秒（CONFIG_POWER_LOG_INTERVAL_SECONDS）打一条电量日志
+//   2) 低压保护：电池供电且电压 <3300mV 持续 10 秒 → 整机断电（可 menuconfig 关掉）
+//   3) 电量/充电状态喂给状态栏电池图标和 MCP 设备状态
+void Mz95V1Board::InitializePowerManager() {
+#ifdef CONFIG_POWER_MANAGEMENT_ENABLE
+  power_manager_ = new Mz95PowerManager(
+      DC_IN_GPIO, (adc_channel_t)VBAT_DET_ADC_CHANNEL, VBAT_DET_DIVIDER_UPPER_KOHM,
+      VBAT_DET_DIVIDER_LOWER_KOHM, CONFIG_BATTERY_FULL_MV);
+  power_manager_->SetLogIntervalSeconds(CONFIG_POWER_LOG_INTERVAL_SECONDS);
+
+#ifdef CONFIG_BATTERY_LOW_VOLTAGE_SHUTDOWN
+  power_manager_->EnableLowVoltageShutdown(CONFIG_BATTERY_LOW_VOLTAGE_MV,
+                                           CONFIG_BATTERY_LOW_VOLTAGE_SECONDS);
+  // 过放保护：和「无操作自动关机」共用同一个断电动作
+  power_manager_->OnLowVoltageShutdown([this]() { PowerOff(); });
+#endif
+
+  power_manager_->Init();
+  // 开机立刻打一条，不用等 10 秒
+  power_manager_->LogOnce("boot");
+  ESP_LOGI(TAG, "Power management: log every %d s, full=%dmV",
+           CONFIG_POWER_LOG_INTERVAL_SECONDS, CONFIG_BATTERY_FULL_MV);
+#else
+  ESP_LOGW(TAG, "Power management is disabled by menuconfig");
+#endif
+}
+
+bool Mz95V1Board::GetBatteryLevel(int &level, bool &charging, bool &discharging) {
+  if (power_manager_ == nullptr || !power_manager_->HasSample() ||
+      !power_manager_->status().valid) {
+    // 没采到有效电压（没接电池 / 分压没焊）时就不显示电池图标
+    return false;
+  }
+  charging = power_manager_->IsExternalPower();
+  discharging = !charging;
+  level = power_manager_->GetLevel();
+  return true;
+}
+
 
 void Mz95V1Board::ForceIdle() {
   auto state = Application::GetInstance().GetDeviceState();
@@ -396,10 +531,10 @@ Mz95V1Board::Mz95V1Board()
   McpOtaChecker::GetInstance()->Init();
   McpAecController::GetInstance().Init();
 
-  WeatherService::GetInstance()->Init();
-
   InitializeButtons();
-  InitializeMotors();   // GPIO14 震动马达
+  InitializeMotors();         // GPIO14 震动马达
+  InitializeGSensor();        // G sensor：SC7A20，默认 3s 打印一次
+  InitializePowerManager();   // 电池电压/外部电源/低压保护（默认 10s 打印一次电量）
   InitializeAutoShutdown();   // 待机无操作自动关机（MCU_SLEEP/GPIO1 断电）
 
   mz_touch_init(TOUCH_TX, [](uint8_t key_state) {

@@ -38,7 +38,7 @@ file(GLOB APP_PAGES_IMAGES "assets/images/*.c")
 # AP 配网页二维码：只有打开的板子才编译它
 # （未被引用的 const 资源实测也会进 flash，所以这里用配置门控，而不是靠 gc-sections）
 if(CONFIG_WIFI_CONFIG_SHOW_QRCODE)
-    list(APPEND APP_PAGES_IMAGES "${CMAKE_CURRENT_SOURCE_DIR}/assets/images/qrcode/mz95qr.c")
+    list(APPEND APP_PAGES_IMAGES "${CMAKE_CURRENT_SOURCE_DIR}/assets/images/qrcode/ap_config_qrcode.c")
 endif()
 file(GLOB_RECURSE APP_PAGES_FONTS "assets/fonts/*.c")
 file(GLOB_RECURSE APP_PAGES_EMOJI "assets/images/emoji/*.c")

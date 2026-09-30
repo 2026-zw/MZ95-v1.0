@@ -36,13 +36,6 @@ static uint32_t custom_tick_get(void) {
 static pm_t *g_pm = NULL;
 static volatile int g_running = 1;
 
-static const char *lunar_dates[] = {
-    "正月初一", "二月十五", "三月二十", "四月初八", "五月端午",
-    "六月十九", "七夕",     "八月十五", "九月初九", "腊月三十"};
-
-static const char *weather_types[] = {"晴",   "多云", "阴",
-                                      "小雨", "大雨", "小雪"};
-
 static void post_time_event(void) {
   time_t now = time(NULL);
   struct tm *t = localtime(&now);
@@ -57,23 +50,6 @@ static void post_time_event(void) {
 
   app_cache_time(&evt);
   pm_send_event(g_pm, APP_EVT_TIME_UPDATE, &evt, sizeof(evt));
-}
-
-static void post_weather_event(void) {
-  app_weather_event_t evt;
-  snprintf(evt.weather, sizeof(evt.weather), "%s", weather_types[rand() % 6]);
-  snprintf(evt.temp, sizeof(evt.temp), "%d°C", 15 + (rand() % 20));
-  snprintf(evt.city, sizeof(evt.city), "上海");
-  app_cache_weather(&evt);
-  pm_send_event(g_pm, APP_EVT_WEATHER_UPDATE, &evt, sizeof(evt));
-}
-
-static void post_lunar_event(void) {
-  app_lunar_event_t evt;
-  snprintf(evt.lunar_date, sizeof(evt.lunar_date), "%s",
-           lunar_dates[rand() % 10]);
-  app_cache_lunar(&evt);
-  pm_send_event(g_pm, APP_EVT_LUNAR_UPDATE, &evt, sizeof(evt));
 }
 
 static void post_state_event(int state) {
@@ -210,8 +186,6 @@ static void *mock_data_thread(void *arg) {
     post_time_event();
 
     if (tick % 10 == 0) {
-      post_weather_event();
-      post_lunar_event();
     }
 
     if (tick % 30 == 5) {

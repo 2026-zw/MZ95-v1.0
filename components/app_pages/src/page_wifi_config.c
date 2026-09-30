@@ -10,9 +10,9 @@
 extern const lv_image_dsc_t qrcode_sibo;
 
 #ifdef CONFIG_WIFI_CONFIG_SHOW_QRCODE
-// AP 配网时显示的二维码图片（源文件 assets/images/qrcode/mz95qr.png，
-// 由 scripts/Image_Converter/LVGLImage.py 转成 mz95qr.c）
-extern const lv_image_dsc_t mz95qr;
+// AP 配网时显示的二维码图片（源文件 assets/images/qrcode/ap_config_qrcode.png，
+// 由 scripts/Image_Converter/LVGLImage.py 转成 ap_config_qrcode.c）
+extern const lv_image_dsc_t ap_config_qrcode;
 #endif
 
 static char s_ssid[64] = "";
@@ -73,7 +73,7 @@ static void on_create(lv_obj_t *root, void *user_data) {
   // 原来的「请打开手机wifi连接以下热点进行配网：zuowei-xxxx」文字提示先注释掉，
   // 改成整屏显示二维码图片（160x160，正好铺满）。
   lv_obj_t *qr = lv_image_create(root);
-  lv_image_set_src(qr, &mz95qr);
+  lv_image_set_src(qr, &ap_config_qrcode);
   lv_obj_align(qr, LV_ALIGN_CENTER, 0, 0);
   lv_obj_clear_flag(qr, LV_OBJ_FLAG_SCROLLABLE);
 #else

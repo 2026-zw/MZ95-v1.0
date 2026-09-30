@@ -6,7 +6,6 @@
 #include "lvgl_theme.h"
 #include "../../../_common_v2/mcp/mcp_alarm.hpp"
 #include "misc/lv_area.h"
-#include "weather_service.hpp"
 #include "app_pages.h"
 #include <esp_log.h>
 #include <esp_timer.h>
@@ -30,38 +29,18 @@
 
 // Color definitions
 #define COLOR_WHITE 0xFFFFFF
-#define COLOR_WEATHER 0x666666
 #define COLOR_DATE 0xBEBEBE
-#define COLOR_LUNAR 0x8C8C8C
 
 LV_FONT_DECLARE(font_misans_heavy_time);
 LV_FONT_DECLARE(font_misans_medium_wdr);
-// LV_FONT_DECLARE(font_misans_medium_weather);
 // LV_FONT_DECLARE(font_misans_regular_date);
 // LV_FONT_DECLARE(font_misans_regular_date_and_region);
-
-// 天气PNG图片声明
-extern const lv_image_dsc_t png_sunny;
-extern const lv_image_dsc_t png_cloudy;
-extern const lv_image_dsc_t png_overcast;
-extern const lv_image_dsc_t png_light_rain;
-extern const lv_image_dsc_t png_moderate_rain;
-extern const lv_image_dsc_t png_heavy_rain;
-extern const lv_image_dsc_t png_thundershower;
-extern const lv_image_dsc_t png_light_snow;
-extern const lv_image_dsc_t png_moderate_snow;
-extern const lv_image_dsc_t png_heavy_snow;
-extern const lv_image_dsc_t png_sleet;
-extern const lv_image_dsc_t png_fog;
-extern const lv_image_dsc_t png_haze;
-extern const lv_image_dsc_t png_sandstorm;
 
 class LockScreen {
 public:
   LockScreen()
       : display_(nullptr), lock_screen_obj_(nullptr), time_label_(nullptr),
-        weather_temp_label_(nullptr), weather_icon_label_(nullptr),
-        date_label_(nullptr), lunar_label_(nullptr),
+        date_label_(nullptr),
         edge_gesture_obj_(nullptr), lock_screen_gesture_obj_(nullptr),
         idle_timer_(nullptr),
         update_timer_(nullptr), is_visible_(false), drag_start_y_(0),
@@ -162,7 +141,6 @@ public:
       ESP_LOGI(TAG, "Lock screen shown");
     }
 
-    WeatherService::GetInstance()->OnLockScreenVisible();
   }
 
   void Hide() {
@@ -188,7 +166,6 @@ public:
 
     is_visible_ = false;
     drag_mode_ = DragMode::kNone;
-    WeatherService::GetInstance()->OnLockScreenHidden();
     ESP_LOGI(TAG, "Lock screen hidden");
   }
 
@@ -204,10 +181,7 @@ private:
   Display *display_;
   lv_obj_t *lock_screen_obj_;
   lv_obj_t *time_label_;
-  lv_obj_t *weather_temp_label_;
-  lv_obj_t *weather_icon_label_;
   lv_obj_t *date_label_;
-  lv_obj_t *lunar_label_;
   lv_obj_t *edge_gesture_obj_;
   lv_obj_t *lock_screen_gesture_obj_;
   esp_timer_handle_t idle_timer_;
@@ -260,8 +234,7 @@ private:
 
   bool HasLockScreenUi() const {
     return lock_screen_obj_ != nullptr && time_label_ != nullptr &&
-           weather_temp_label_ != nullptr && weather_icon_label_ != nullptr &&
-           date_label_ != nullptr && lunar_label_ != nullptr;
+           date_label_ != nullptr;
   }
 
   bool CanOpenByGesture() const {
@@ -310,7 +283,6 @@ private:
       lv_obj_set_style_bg_opa(lock_screen_obj_, LV_OPA_COVER, 0);
       lv_obj_set_style_bg_color(lock_screen_obj_, lv_color_black(), 0);
       CreateTimeLabel();
-      CreateWeatherLabels();
       CreateDateLabels();
 
       lock_screen_gesture_obj_ = lv_obj_create(lock_screen_obj_);
@@ -341,10 +313,7 @@ private:
     }
     lock_screen_gesture_obj_ = nullptr;
     time_label_ = nullptr;
-    weather_temp_label_ = nullptr;
-    weather_icon_label_ = nullptr;
     date_label_ = nullptr;
-    lunar_label_ = nullptr;
   }
 
   void HandleGestureEvent(lv_event_t *e) {
@@ -443,7 +412,6 @@ private:
             }
             esp_timer_stop(update_timer_);
             esp_timer_start_periodic(update_timer_, 1000000);
-            WeatherService::GetInstance()->OnLockScreenVisible();
             ESP_LOGI(TAG, "Lock screen shown by gesture");
           } else {
             DeleteLockScreenLocked();
@@ -466,39 +434,6 @@ private:
     }
   }
 
-  const lv_image_dsc_t* GetWeatherIcon(const std::string& weather) {
-    if (weather.find("晴") != std::string::npos) {
-      return &png_sunny;
-    } else if (weather.find("多云") != std::string::npos) {
-      return &png_cloudy;
-    } else if (weather.find("阴") != std::string::npos) {
-      return &png_overcast;
-    } else if (weather.find("小雨") != std::string::npos) {
-      return &png_light_rain;
-    } else if (weather.find("中雨") != std::string::npos) {
-      return &png_moderate_rain;
-    } else if (weather.find("大雨") != std::string::npos) {
-      return &png_heavy_rain;
-    } else if (weather.find("雷阵雨") != std::string::npos) {
-      return &png_thundershower;
-    } else if (weather.find("小雪") != std::string::npos) {
-      return &png_light_snow;
-    } else if (weather.find("中雪") != std::string::npos) {
-      return &png_moderate_snow;
-    } else if (weather.find("大雪") != std::string::npos) {
-      return &png_heavy_snow;
-    } else if (weather.find("雨夹雪") != std::string::npos) {
-      return &png_sleet;
-    } else if (weather.find("雾") != std::string::npos) {
-      return &png_fog;
-    } else if (weather.find("霾") != std::string::npos) {
-      return &png_haze;
-    } else if (weather.find("沙尘") != std::string::npos) {
-      return &png_sandstorm;
-    }
-    return &png_sunny;
-  }
-
   void CreateTimeLabel() {
     time_label_ = lv_label_create(lock_screen_obj_);
     lv_label_set_text(time_label_, "");
@@ -510,31 +445,9 @@ private:
     lv_obj_set_style_text_color(time_label_, lv_color_hex(COLOR_WHITE), 0);
   }
 
-  void CreateWeatherLabels() {
-    int y_weather = LV_VER_RES - MARGIN_BOTTOM - 13 - LINE_GAP - 15 - LINE_GAP -
-                    20 - LAYOUT_OFFSET_Y - 20;
-
-    weather_temp_label_ = lv_label_create(lock_screen_obj_);
-    lv_label_set_text(weather_temp_label_, "");
-    lv_obj_set_y(weather_temp_label_, y_weather);
-    lv_obj_set_style_text_font(weather_temp_label_, &font_misans_medium_wdr,
-                               0);
-    lv_obj_set_style_text_color(weather_temp_label_, lv_color_hex(COLOR_WHITE),
-                                 0);
-    lv_obj_add_flag(weather_temp_label_, LV_OBJ_FLAG_HIDDEN);
-
-    weather_icon_label_ = lv_image_create(lock_screen_obj_);
-    lv_image_set_src(weather_icon_label_, NULL);
-    lv_obj_set_align(weather_icon_label_, LV_ALIGN_BOTTOM_RIGHT);
-    lv_obj_set_style_pad_right(weather_icon_label_, 40, 0);
-    lv_obj_set_style_pad_bottom(weather_icon_label_, 40, 0);
-    lv_obj_add_flag(weather_icon_label_, LV_OBJ_FLAG_HIDDEN);
-  }
-
   void CreateDateLabels() {
     int y_solar =
-        LV_VER_RES - MARGIN_BOTTOM - 13 - LINE_GAP - 15 - LAYOUT_OFFSET_Y - 20;
-    int y_lunar = LV_VER_RES - MARGIN_BOTTOM - 13 - LAYOUT_OFFSET_Y - 20;
+        LV_VER_RES - MARGIN_BOTTOM - 13 - LAYOUT_OFFSET_Y - 20;
 
     date_label_ = lv_label_create(lock_screen_obj_);
     lv_label_set_text(date_label_, "");
@@ -542,12 +455,6 @@ private:
     lv_obj_set_style_text_font(date_label_, &font_misans_medium_wdr, 0);
     lv_obj_set_style_text_color(date_label_, lv_color_hex(COLOR_DATE), 0);
 
-    lunar_label_ = lv_label_create(lock_screen_obj_);
-    lv_label_set_text(lunar_label_, "");
-    lv_obj_set_y(lunar_label_,  y_lunar);
-    lv_obj_set_style_text_font(lunar_label_,
-                               &font_misans_medium_wdr, 0);
-    lv_obj_set_style_text_color(lunar_label_, lv_color_hex(COLOR_LUNAR), 0);
   }
 
   void RequestUpdateDisplay() {
@@ -572,59 +479,20 @@ private:
       return;
     }
 
-    auto weather_service = WeatherService::GetInstance();
-    std::string time_str = weather_service->GetCurrentTime();
-    std::string date_str = weather_service->GetCurrentDate();
-    std::string weekday_str = weather_service->GetCurrentWeekday();
-    std::string weather_str = weather_service->GetWeather();
-    std::string temp_str = weather_service->GetTemperature();
-    LunarDate lunar = weather_service->GetLunarDate();
-    WeatherData weather_data = weather_service->GetWeatherData();
+    time_t now = time(nullptr);
+    struct tm timeinfo = {};
+    localtime_r(&now, &timeinfo);
 
-    if (time_str.empty()) {
-      time_t now = 0;
-      time(&now);
-      struct tm timeinfo = {};
-      localtime_r(&now, &timeinfo);
-      char fallback_time[16];
-      snprintf(fallback_time, sizeof(fallback_time), "%02d:%02d",
-               timeinfo.tm_hour, timeinfo.tm_min);
-      time_str = fallback_time;
-    }
+    char time_str[16];
+    char date_str[32];
+    const char *weekdays[] = {"星期日", "星期一", "星期二", "星期三",
+                              "星期四", "星期五", "星期六"};
+    strftime(time_str, sizeof(time_str), "%H:%M", &timeinfo);
+    snprintf(date_str, sizeof(date_str), "%d年%d月%d日 %s",
+             timeinfo.tm_year + 1900, timeinfo.tm_mon + 1, timeinfo.tm_mday,
+             weekdays[timeinfo.tm_wday]);
 
-    lv_label_set_text(time_label_, time_str.c_str());
-
-    bool is_vpg_mode = (app_lock_screen_style == APP_LOCK_STYLE_VPG);
-
-    bool has_weather = !is_vpg_mode &&
-                       !weather_str.empty() && weather_str != "—" &&
-                       !temp_str.empty() && temp_str != "—°C";
-
-    if (has_weather) {
-      char weather_temp[32];
-      snprintf(weather_temp, sizeof(weather_temp), "%s | %s",
-               weather_str.c_str(), temp_str.c_str());
-      lv_label_set_text(weather_temp_label_, weather_temp);
-      lv_obj_clear_flag(weather_temp_label_, LV_OBJ_FLAG_HIDDEN);
-
-      lv_image_set_src(weather_icon_label_, GetWeatherIcon(weather_str));
-      lv_obj_clear_flag(weather_icon_label_, LV_OBJ_FLAG_HIDDEN);
-    } else {
-      lv_label_set_text(weather_temp_label_, "");
-      lv_obj_add_flag(weather_temp_label_, LV_OBJ_FLAG_HIDDEN);
-      lv_image_set_src(weather_icon_label_, NULL);
-      lv_obj_add_flag(weather_icon_label_, LV_OBJ_FLAG_HIDDEN);
-    }
-
-    char full_date[64];
-    snprintf(full_date, sizeof(full_date), "%s %s", date_str.c_str(),
-             weekday_str.c_str());
-    lv_label_set_text(date_label_, full_date);
-
-    std::string lunar_str = lunar.ToString();
-    if (has_weather && !weather_data.city.empty()) {
-      lunar_str += " · " + weather_data.city;
-    }
-    lv_label_set_text(lunar_label_, lunar_str.c_str());
+    lv_label_set_text(time_label_, time_str);
+    lv_label_set_text(date_label_, date_str);
   }
 };

@@ -677,8 +677,6 @@ Mz01C3Lcd::Mz01C3Lcd()
   McpOtaChecker::GetInstance()->Init();
   McpAecController::GetInstance().Init();
 
-  WeatherService::GetInstance()->Init();
-
   InitializeButtons();
   InitializeMotors();   // GPIO14/15 齿轮马达（软件PWM）
   InitializeServos();   // GPIO12/13 舵机
