@@ -1,0 +1,20 @@
+{
+  "permissions": {
+    "allow": [
+      "Bash(python gif_to_vpg.py angry.gif \"components/app_pages/assets/images/vpg/vpg_lxh_angry.c\" vpg_lxh_angry 10 70)",
+      "Bash(python gif_to_vpg.py confused.gif \"components/app_pages/assets/images/vpg/vpg_lxh_think.c\" vpg_lxh_think 10 70)",
+      "Bash(python gif_to_vpg.py idle.gif \"components/app_pages/assets/images/vpg/vpg_lxh_neutral.c\" vpg_lxh_neutral 10 70)",
+      "Bash(python gif_to_vpg.py sad.gif \"components/app_pages/assets/images/vpg/vpg_lxh_sad.c\" vpg_lxh_sad 10 70)",
+      "Read(//d/ESP32/esp32-s3/projects/RoPet_ESPS3_AI_EYE-main/RoPet_ESPS3_AI_EYE-main/**)",
+      "Bash(python gif_to_vpg.py 240x240gif/confused.gif \"components/app_pages/assets/images/vpg/vpg_lxh_think.c\" vpg_lxh_think 10 30)",
+      "Bash(python gif_to_vpg.py 240x240gif/idle.gif \"components/app_pages/assets/images/vpg/vpg_lxh_neutral.c\" vpg_lxh_neutral 10 30)",
+      "Bash(python gif_to_vpg.py 240x240gif/sad.gif \"components/app_pages/assets/images/vpg/vpg_lxh_sad.c\" vpg_lxh_sad 10 30)",
+      "Bash(python3 -c \"from PIL import Image; [print\\(f'{n}: {Image.open\\(f\\\\\"D:/xiaozhi-esp32-hogc-zuowei-zw2eye-bak/160x160gif_2/{n}\\\\\"\\).size}, frames: {len\\(list\\(Image.open\\(f\\\\\"D:/xiaozhi-esp32-hogc-zuowei-zw2eye-bak/160x160gif_2/{n}\\\\\"\\).seek\\(i\\) or True for i in range\\(100\\) if True\\)\\)}'\\)\")",
+      "Bash(python3 -c ' *)",
+      "Bash(python3 gif_to_vpg.py \"160x160gif_2/happy.gif\" \"components/app_pages/assets/images/vpg/vpg_zw2_happy.c\" \"vpg_zw2_happy\" 10 30)",
+      "Bash(python3 gif_to_vpg.py \"160x160gif_2/sad.gif\" \"components/app_pages/assets/images/vpg/vpg_zw2_sad.c\" \"vpg_zw2_sad\" 10 30)",
+      "Bash(python3 gif_to_vpg.py \"160x160gif_2/thinking.gif\" \"components/app_pages/assets/images/vpg/vpg_zw2_thinking.c\" \"vpg_zw2_thinking\" 10 30)",
+      "Bash(python3 gif_to_vpg.py \"160x160gif_2/winking.gif\" \"components/app_pages/assets/images/vpg/vpg_zw2_winking.c\" \"vpg_zw2_winking\" 10 30)"
+    ]
+  }
+}

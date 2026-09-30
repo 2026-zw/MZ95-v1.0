@@ -1,0 +1,20 @@
+menu "BLE VPG Receiver"
+
+    config VPG_PLATFORM
+        int "Platform"
+        default 1
+        range 1 2
+        help
+            VPG server platform selection:
+            1 = tui.doit.am/sucai/uploads
+            2 = tui.doit.am/second_dimension/uploads/20
+
+    config VPG_SERVER_URL_P1
+        string "Platform 1 URL prefix"
+        default "http://tui.doit.am/sucai/uploads/"
+
+    config VPG_SERVER_URL_P2
+        string "Platform 2 URL prefix"
+        default "http://tui.doit.am/second_dimension/uploads/20"
+
+endmenu

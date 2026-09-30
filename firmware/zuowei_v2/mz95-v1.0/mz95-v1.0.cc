@@ -1,0 +1,637 @@
+#include "mz95-v1.0.h"
+#include "config.h"
+#include "device_state.h"
+#include "display.h"
+#include "display/lv_display.h"
+#include "driver/gpio.h"
+#if defined(CONFIG_MZ73_LCD_GC9D01N_160X160)
+#include "esp_lcd_gc9d01n.h"   // 独立 GC9D01N 驱动（GZP2/AI_LX_GZP2_FP 移植）
+#else
+#include "esp_lcd_gc9d01.h"    // espressif__esp_lcd_gc9d01 托管组件
+#endif
+#include "esp_lcd_panel_ops.h"
+#include "esp_sleep.h"
+#include "hal/gpio_types.h"
+#include "hal/lcd_types.h"
+#include "misc/lv_color.h"
+#include "mz_touch.h"
+#include "pm_board_display.hpp"
+#include "widgets/label/lv_label.h"
+#include <cstdio>
+
+#undef TAG
+#define TAG "Mz95V1Board"
+
+DECLARE_BOARD(Mz95V1Board);
+
+// Mz95V1Board implementation
+
+#if defined(CONFIG_USE_DEVICE_AEC)
+void Mz95V1Board::ToggleRealtimeChatMode() {
+  auto &app = Application::GetInstance();
+  app.SetAecMode((app.GetAecMode() == kAecOff) ? kAecOnDeviceSide : kAecOff);
+  Settings settings("realtime", true);
+  settings.SetInt("enable", (app.GetAecMode() == kAecOff) ? 0 : 1);
+  ESP_LOGI(TAG, "set realtime enable: %d",
+           (app.GetAecMode() == kAecOff) ? 0 : 1);
+  app.Schedule([]() {
+    auto &app = Application::GetInstance();
+    app.Schedule([]() {
+      auto &app = Application::GetInstance();
+      if (app.GetDeviceState() == kDeviceStateIdle) {
+        Application::GetInstance().PlaySound(
+            app.GetAecMode() == kAecOff ? Lang::Sounds::OGG_WAKEWORD
+                                        : Lang::Sounds::OGG_REALTIME);
+      } else {
+        app.Schedule([]() {
+          auto &app = Application::GetInstance();
+          Application::GetInstance().PlaySound(
+              app.GetAecMode() == kAecOff ? Lang::Sounds::OGG_WAKEWORD
+                                          : Lang::Sounds::OGG_REALTIME);
+        });
+      }
+    });
+  });
+}
+#endif
+
+// --------------------------- 无操作自动关机 ---------------------------
+//
+// 需求：idle / AP 配网 / 待激活 这三种「待机」状态下，5 分钟没有任何用户操作
+// 就自动关机省电；且只在电池供电时关机（插着 DC/USB 当作有人看着）。
+// 具体时钟由 AutoShutdownTimer 负责，这里只提供「能不能关」和「怎么关」。
+
+AutoShutdownTimer *Mz95V1Board::auto_shutdown_timer_ = nullptr;
+
+void Mz95V1Board::NotifyUserActivity() {
+  if (auto_shutdown_timer_ != nullptr) {
+    auto_shutdown_timer_->NotifyActivity();
+  }
+}
+
+// 原理图：VBUS --R6(1K)--> DC_IN/GPIO16(XTAL_32K_N) --R7(2K)--> GND。
+// 插入 DC/USB 时约 3.3V（高电平），拔掉时被 R7 拉到 0V。
+bool Mz95V1Board::IsDcInPowered() {
+  return gpio_get_level(DC_IN_GPIO) == DC_IN_ACTIVE_LEVEL;
+}
+
+// 返回 nullptr 表示「现在可以自动关机」，否则返回不能关机的原因。
+// 原因只用来看日志，所以都返回静态字符串。
+const char *Mz95V1Board::AutoShutdownBlockReason() {
+  auto &app = Application::GetInstance();
+  auto state = app.GetDeviceState();
+
+  // 1) 只在这三种待机状态下才自动关机，聆听/说话/升级等一律不计时
+  if (state != kDeviceStateIdle && state != kDeviceStateWifiConfiguring &&
+      state != kDeviceStateActivating) {
+    return "not in idle / AP-config / activating";
+  }
+  // 2) AP 配网模式下还有手机连着热点，说明有人在配网，别关
+  if (state == kDeviceStateWifiConfiguring && HasStationOnConfigAp()) {
+    return "phone connected to config AP";
+  }
+#ifdef CONFIG_AUTO_SHUTDOWN_BATTERY_ONLY
+  // 3) 插着 DC/USB 电源就不关机（串口调试时也是插着的，所以调试要看日志的话
+  //    要么用电池，要么临时把 menuconfig 里的“仅电池供电”关掉）
+  if (IsDcInPowered()) {
+    return "DC/USB powered (battery only)";
+  }
+#endif
+  // 4) 闹钟正在响，不能关
+  if (McpAlarm::GetInstance()->IsAlarm()) {
+    return "alarm ringing";
+  }
+  // 5) idle 下还要确认真的闲着：音频通道已关、放音/录音队列都空了。
+  //    注意 activating / 配网 状态下设备自己会循环放提示音，那不算「用户操作」，
+  //    所以这两种状态不检查音频，否则会一直卡在这里永远不关机。
+  if (state == kDeviceStateIdle && !app.CanEnterSleepMode()) {
+    return "idle but audio channel/audio busy";
+  }
+  return nullptr;
+}
+
+// 配网热点上是否已经有手机连上来
+bool Mz95V1Board::HasStationOnConfigAp() {
+  wifi_sta_list_t sta_list = {};
+  if (esp_wifi_ap_get_sta_list(&sta_list) != ESP_OK) {
+    return false;
+  }
+  return sta_list.num > 0;
+}
+
+// MCU_SLEEP 是整机电源保持脚：构造函数里「先上拉 → 置 1 → 再切输出」，
+// 正是电源锁存的写法，拉低即整机断电。
+void Mz95V1Board::PowerOff() {
+  ESP_LOGW(TAG, "Power off: driving MCU_SLEEP(GPIO%d) low", MCU_SLEEP_GPIO);
+  gpio_set_level(MCU_SLEEP_GPIO, 0);
+
+  // 断电成功的话下面这段根本不会执行；只有没断电才兜底进 deep sleep 降功耗，
+  // 同时把 MCU_SLEEP 保持在低电平，并按 BOOT 键（GPIO0）作为唤醒源。
+  xTaskCreate(
+      [](void *arg) {
+        auto self = static_cast<Mz95V1Board *>(arg);
+        vTaskDelay(pdMS_TO_TICKS(3000));
+        ESP_LOGW(TAG, "Still powered 3 s after MCU_SLEEP low, entering deep sleep");
+        if (self->backlight_ != nullptr) {
+          self->backlight_->SetBrightness(0);
+        }
+        gpio_set_level(MCU_SLEEP_GPIO, 0);
+        gpio_hold_en(MCU_SLEEP_GPIO);
+        gpio_deep_sleep_hold_en();
+        esp_sleep_enable_ext0_wakeup(BOOT_BUTTON_GPIO, 0);
+        esp_deep_sleep_start();
+        vTaskDelete(NULL);
+      },
+      "power_off_fallback", 3072, this, 3, nullptr);
+}
+
+void Mz95V1Board::InitializeAutoShutdown() {
+  // DC/USB 插入检测脚：外部已有 R6/R7 分压，片内不再上下拉
+  gpio_config_t dc_conf = {};
+  dc_conf.pin_bit_mask = (1ULL << DC_IN_GPIO);
+  dc_conf.mode = GPIO_MODE_INPUT;
+  dc_conf.pull_up_en = GPIO_PULLUP_DISABLE;
+  dc_conf.pull_down_en = GPIO_PULLDOWN_DISABLE;
+  dc_conf.intr_type = GPIO_INTR_DISABLE;
+  gpio_config(&dc_conf);
+  ESP_LOGI(TAG, "DC_IN(GPIO%d) level=%d -> %s powered", DC_IN_GPIO,
+           gpio_get_level(DC_IN_GPIO), IsDcInPowered() ? "DC/USB" : "battery");
+
+#ifdef CONFIG_AUTO_SHUTDOWN_ENABLE
+  auto_shutdown_timer_ = new AutoShutdownTimer(CONFIG_AUTO_SHUTDOWN_TIMEOUT_SECONDS);
+  auto_shutdown_timer_->SetBlockReasonProvider(
+      [this]() { return AutoShutdownBlockReason(); });
+  auto_shutdown_timer_->OnShutdown([this]() { PowerOff(); });
+  auto_shutdown_timer_->SetEnabled(true);
+  ESP_LOGI(TAG, "Auto shutdown: %d s idle timeout, mode=%s",
+           CONFIG_AUTO_SHUTDOWN_TIMEOUT_SECONDS,
+#ifdef CONFIG_AUTO_SHUTDOWN_BATTERY_ONLY
+           "battery only (on DC/USB it will NOT power off)"
+#else
+           "any power source"
+#endif
+  );
+#else
+  ESP_LOGW(TAG, "Auto shutdown is disabled by menuconfig");
+#endif
+}
+
+void Mz95V1Board::ForceIdle() {
+  auto state = Application::GetInstance().GetDeviceState();
+  if (state == kDeviceStateListening) {
+    Application::GetInstance().ToggleChatState();
+  } else if (state == kDeviceStateSpeaking) {
+    Application::GetInstance().AbortSpeaking(kAbortReasonNone);
+    Application::GetInstance().Close();
+  }
+}
+
+void Mz95V1Board::InitializeButtons() {
+  if (boot_button_) {
+    boot_button_->OnClick([this]() {
+      NotifyUserActivity();
+      auto &app = Application::GetInstance();
+
+      if (McpAlarm::GetInstance()->IsAlarm()) {
+        McpAlarm::GetInstance()->StopAlarm();
+      }
+
+      if (app.GetDeviceState() == kDeviceStateWifiConfiguring &&
+          !SsidManager::GetInstance().GetSsidList().empty()) {
+        app.Reboot();
+      }
+      app.ToggleChatState();
+    });
+    boot_button_->OnPressRepeaDone([this](uint16_t count) {
+      NotifyUserActivity();
+      if (count == 1) {
+        return;
+      }
+
+      // 开机 10 秒内连按 4 次：切换网络模式（必须先于 count >= 3 的 ResetWifi 判断）
+      if (count == 4 && esp_timer_get_time() < 10 * 1000 * 1000) {
+        ESP_LOGI(TAG, "Switch network type");
+        auto display = GetDisplay();
+        if (display) {
+          display->ShowNotification(
+              GetNetworkType() == NetworkType::WIFI ? "切换到 4G 网络" : "切换到 WiFi 网络");
+        }
+        SwitchNetworkType();
+        return;
+      }
+
+#ifdef CONFIG_USE_CUSTOM_OTA
+      if (count >= 5) {
+        if (kDeviceStateUpgrading !=
+            Application::GetInstance().GetDeviceState()) {
+          auto &app = Application::GetInstance();
+          app.StartCheckNewVersionForCustom();
+        }
+
+      } else
+#endif
+          if (count >= 3) {
+        if (GetNetworkType() == NetworkType::WIFI) {
+          static_cast<WifiBoard&>(GetCurrentBoard()).ResetWifiConfiguration();
+        }
+      }
+    });
+  }
+}
+
+void Mz95V1Board::InitializeSpi() {
+  spi_bus_config_t buscfg = {};
+  buscfg.mosi_io_num = LCD_SDA_GPIO;
+  buscfg.miso_io_num = GPIO_NUM_NC;
+  buscfg.sclk_io_num = LCD_CLK_GPIO;
+  buscfg.quadwp_io_num = GPIO_NUM_NC;
+  buscfg.quadhd_io_num = GPIO_NUM_NC;
+  buscfg.max_transfer_sz = 0;
+  buscfg.flags = SPICOMMON_BUSFLAG_SLAVE;
+  ESP_ERROR_CHECK(spi_bus_initialize(SPI2_HOST, &buscfg, SPI_DMA_CH_AUTO));
+}
+
+void Mz95V1Board::InitializeLcdDisplay() {
+  esp_lcd_panel_io_handle_t panel_io = nullptr;
+  esp_lcd_panel_handle_t panel = nullptr;
+  esp_lcd_panel_io_spi_config_t io_config = {};
+
+  io_config.cs_gpio_num = LCD_CS_GPIO;
+  io_config.dc_gpio_num = LCD_DC_GPIO;
+  io_config.spi_mode = DISPLAY_SPI_MODE;
+  io_config.pclk_hz = DISPLAY_PCLK_HZ;
+  io_config.trans_queue_depth = 4;
+  io_config.lcd_cmd_bits = 8;
+  io_config.lcd_param_bits = 8;
+
+  ESP_ERROR_CHECK(esp_lcd_new_panel_io_spi(SPI2_HOST, &io_config, &panel_io));
+
+  esp_lcd_panel_dev_config_t panel_config = {};
+  panel_config.reset_gpio_num = LCD_RESET_GPIO;
+  panel_config.rgb_ele_order = DISPLAY_RGB_ORDER;
+  panel_config.data_endian = LCD_RGB_DATA_ENDIAN_BIG;
+  panel_config.bits_per_pixel = 16;
+
+  // 面板驱动由 menuconfig 的 LCD Resolution 选择（尺寸/镜像/颜色/时序见 config.h）
+#if defined(CONFIG_MZ73_LCD_GC9D01N_160X160)
+  // 独立 GC9D01N 驱动：内置 GZP2(AI_LX_GZP2_FP) 实测可点亮的初始化序列
+  ESP_ERROR_CHECK(esp_lcd_new_panel_gc9d01n(panel_io, &panel_config, &panel));
+#else
+  // GC9D01 160x160（espressif__esp_lcd_gc9d01 托管组件）
+  ESP_ERROR_CHECK(esp_lcd_new_panel_gc9d01(panel_io, &panel_config, &panel));
+#endif
+
+  esp_lcd_panel_reset(panel);
+  esp_lcd_panel_init(panel);
+  esp_lcd_panel_invert_color(panel, DISPLAY_INVERT_COLOR);
+  esp_lcd_panel_swap_xy(panel, DISPLAY_SWAP_XY);
+  esp_lcd_panel_mirror(panel, DISPLAY_MIRROR_X, DISPLAY_MIRROR_Y);
+
+  int angle = 0;
+  AngleMap angle_map_ = {(angle) % 360, (angle + 90) % 360, (angle + 180) % 360,
+                         (angle + 270) % 360};
+
+  display_ = new PmBoardDisplay(panel_io, panel, DISPLAY_WIDTH, DISPLAY_HEIGHT,
+                                DISPLAY_OFFSET_X, DISPLAY_OFFSET_Y,
+                                DISPLAY_MIRROR_X, DISPLAY_MIRROR_Y,
+                                DISPLAY_SWAP_XY, angle_map_);
+}
+
+void Mz95V1Board::InitializeBacklight() {
+  xTaskCreate(
+      [](void *arg) {
+        vTaskDelay(pdMS_TO_TICKS(300));
+        auto backlight_ = (Backlight **)arg;
+        gpio_set_pull_mode(LCD_BL_GPIO, GPIO_PULLUP_PULLDOWN);
+        *backlight_ =
+            new PwmBacklight(LCD_BL_GPIO, DISPLAY_BACKLIGHT_OUTPUT_INVERT);
+        (*backlight_)->RestoreBrightness();
+        vTaskDelete(NULL);
+      },
+      "backlight_init", 1024 * 2, &backlight_, 1, NULL);
+}
+
+void Mz95V1Board::InitializeMotors() {
+  // GPIO14 = MOTO1_EN -> 震动马达（普通GPIO高低电平控制）
+  gpio_config_t io_conf = {};
+  io_conf.intr_type = GPIO_INTR_DISABLE;
+  io_conf.mode = GPIO_MODE_OUTPUT;
+  io_conf.pull_down_en = GPIO_PULLDOWN_ENABLE;  // 下拉，确保上电为低
+  io_conf.pull_up_en = GPIO_PULLUP_DISABLE;
+
+  io_conf.pin_bit_mask = (1ULL << MOTO1_EN);
+  gpio_config(&io_conf);
+  gpio_set_level(MOTO1_EN, 0);
+
+  ESP_LOGI(TAG, "motors init: vibrate(GPIO%d)", MOTO1_EN);
+
+  // 上电自检：震动马达短抖 200ms
+  gpio_set_level(MOTO1_EN, 1);
+  vTaskDelay(pdMS_TO_TICKS(200));
+  gpio_set_level(MOTO1_EN, 0);
+}
+
+Mz95V1Board::Mz95V1Board()
+    : DualNetworkBoard(TX_4G_GPIO, RX_4G_GPIO, GPIO_NUM_NC, /*default_net_type=*/1) {
+  if (BOOT_BUTTON_GPIO != -1) {
+    boot_button_ = new Button(BOOT_BUTTON_GPIO, false, 3000);
+  }
+  gpio_set_pull_mode(MCU_SLEEP_GPIO, GPIO_PULLUP_ONLY);
+  gpio_set_level(MCU_SLEEP_GPIO, 1);
+  gpio_set_direction(MCU_SLEEP_GPIO, GPIO_MODE_OUTPUT);
+
+  audio_codec_ = new VbAduioCodec(CODEC_TX_GPIO, CODEC_RX_GPIO);
+
+  InitializeSpi();
+  InitializeLcdDisplay();
+  InitializeBacklight();
+
+#if defined(CONFIG_USE_DEVICE_AEC)
+  Settings settings("realtime", false);
+#ifdef CONFIG_DEVICE_AEC_DEFAULT_OFF
+  bool realtime_chat_enabled = settings.GetInt("enable", false);
+#else
+  bool realtime_chat_enabled = settings.GetInt("enable", true);
+#endif
+  auto &app = Application::GetInstance();
+  if (realtime_chat_enabled) {
+    app.SetAecMode(kAecOnDeviceSide, false);
+  } else {
+    app.SetAecMode(kAecOff, false);
+  }
+#endif
+
+  McpAlarm::GetInstance()->Init();
+  McpAlarm::GetInstance()->SetOnAlarmCallback(
+      [this](int time, const std::string &name) {
+        std::string text;
+        if (name == "") {
+          text = "闹钟提醒";
+        } else {
+          char buf[128];
+          snprintf(buf, sizeof(buf), "闹钟提醒：%s", name.c_str());
+          text = buf;
+        }
+        is_alarm_ringing_ = true;
+        Application::GetInstance().Schedule([this, text]() {
+          ((PmBoardDisplay *)display_)->StopIdleTimer();
+          if (this->display_ != nullptr) {
+            DisplayLockGuard lock(this->display_);
+            app_toast_show(text.c_str(), 60000);
+          }
+        });
+      });
+  McpAlarm::GetInstance()->SetOnAlarmStopCallback([this]() {
+    is_alarm_ringing_ = false;
+    Application::GetInstance().Schedule([this]() {
+      if (Application::GetInstance().GetDeviceState() == kDeviceStateIdle) {
+        ((PmBoardDisplay *)display_)->StartIdleTimer();
+      }
+      if (this->display_ != nullptr) {
+        DisplayLockGuard lock(this->display_);
+        app_toast_cancel_all();
+      }
+    });
+  });
+  McpOtaChecker::GetInstance()->Init();
+  McpAecController::GetInstance().Init();
+
+  WeatherService::GetInstance()->Init();
+
+  InitializeButtons();
+  InitializeMotors();   // GPIO14 震动马达
+  InitializeAutoShutdown();   // 待机无操作自动关机（MCU_SLEEP/GPIO1 断电）
+
+  mz_touch_init(TOUCH_TX, [](uint8_t key_state) {
+    static uint8_t last_pressed = 0;
+
+    // 任何一次触摸（按下或松开）都算「有操作」
+    Mz95V1Board::NotifyUserActivity();
+
+    if (key_state != 0 && last_pressed == 0) {
+      if (key_state & 0x01) {
+        // 触摸键0 → 震动马达短震（放到独立任务，避免阻塞触摸帧解析）
+        xTaskCreate([](void* arg) {
+          gpio_set_level(MOTO1_EN, 1);
+          vTaskDelay(pdMS_TO_TICKS(200));
+          gpio_set_level(MOTO1_EN, 0);
+          vTaskDelete(NULL);
+        }, "vibrate", 2048, NULL, 3, NULL);
+        ESP_LOGI(TAG, "touch key0 -> vibrate 200ms");
+        // DIAG(spk): 喇叭无声定位用 —— 重发唤醒词查询，日志里若紧接着出现
+        // "vb6824: VB6824_CMD_SEND_GET_WAKEUP_WORD: 0280" 说明 ESP→模块 TX 通路正常。
+        vb6824_query_wakeup_word();
+      } else if (key_state & 0x02) {
+        // 触摸键1：MZ95 无对应执行器（mz73 上映射右手舵机）
+        ESP_LOGI(TAG, "touch key1 -> no actuator on MZ95");
+      } else if (key_state & 0x04) {
+        // 触摸键2：MZ95 无对应执行器（mz73 上映射左手舵机）
+        ESP_LOGI(TAG, "touch key2 -> no actuator on MZ95");
+      }
+    }
+
+    last_pressed = key_state;
+  });
+
+  audio_codec_->OnWakeUp([this](std::string command) {
+    NotifyUserActivity();
+    ESP_LOGI(TAG, "command: %s, wake word: %s", command.c_str(),
+             vb6824_get_wakeup_word());
+    if (command == std::string(vb6824_get_wakeup_word())) {
+      ESP_LOGI(TAG, "wake word detected");
+      auto state = Application::GetInstance().GetDeviceState();
+      if (state == kDeviceStateUnknown || state == kDeviceStateStarting ||
+          state == kDeviceStateWifiConfiguring) {
+        Application::GetInstance().PlaySound(Lang::Sounds::OGG_NET_DISCONNECT);
+      } else if (state == kDeviceStateIdle || state == kDeviceStateListening ||
+                 state == kDeviceStateSpeaking) {
+#ifdef CONFIG_LANGUAGE_ZH_CN
+        Application::GetInstance().WakeWordInvoke("你好");
+#else
+        Application::GetInstance().WakeWordInvoke("");
+#endif
+      }
+    } else if (command == "开始配网") {
+      if (GetNetworkType() == NetworkType::WIFI) {
+        static_cast<WifiBoard&>(GetCurrentBoard()).ResetWifiConfiguration();
+      }
+    }
+  });
+
+  bool ok_to_play_boot_sound = false;
+  if (GetNetworkType() == NetworkType::ML307) {
+    // 4G 模式无配网概念，可直接播放开机音
+    ok_to_play_boot_sound = true;
+  } else if (!SsidManager::GetInstance().GetSsidList().empty()) {
+    // WiFi 模式：仅当已有保存的 SSID 时（非配网模式）才播放
+    ok_to_play_boot_sound = true;
+  }
+  if (ok_to_play_boot_sound) {
+#ifdef CONFIG_POWER_ON_SOUNDS
+    if (boot_sound_timer_ == nullptr) {
+      esp_timer_create_args_t timer_args = {
+          .callback =
+              [](void *arg) {
+                (void)arg;
+                esp_reset_reason_t reason = esp_reset_reason();
+                if (reason == ESP_RST_POWERON || reason == ESP_RST_DEEPSLEEP) {
+                  Application::GetInstance().PlaySound(
+                      Lang::Sounds::OGG_POWER_ON);
+                }
+              },
+          .arg = this,
+          .dispatch_method = ESP_TIMER_TASK,
+          .name = "boot_sound_timer",
+          .skip_unhandled_events = true,
+      };
+      esp_timer_create(&timer_args, &boot_sound_timer_);
+    }
+    if (boot_sound_timer_) {
+      esp_timer_start_once(boot_sound_timer_, 150 * 1000);
+    }
+#endif
+
+#ifdef CONFIG_NET_STA_SOUNDS
+    esp_event_handler_register(
+        WIFI_EVENT, ESP_EVENT_ANY_ID,
+        [](void *event_handler_arg, esp_event_base_t event_base,
+           int32_t event_id, void *event_data) {
+          static bool conn_status = false;
+          if (event_id == WIFI_EVENT_STA_CONNECTED) {
+            if (conn_status == false) {
+              conn_status = true;
+              Application::GetInstance().PlaySound(
+                  Lang::Sounds::OGG_NET_CONNECT);
+            }
+          } else if (event_id == WIFI_EVENT_STA_DISCONNECTED) {
+            if (conn_status == true) {
+              conn_status = false;
+              Application::GetInstance().PlaySound(
+                  Lang::Sounds::OGG_NET_DISCONNECT);
+            }
+          }
+        },
+        NULL);
+#endif
+  }
+}
+
+AudioCodec *Mz95V1Board::GetAudioCodec() { return (AudioCodec *)audio_codec_; }
+
+Display *Mz95V1Board::GetDisplay() { return display_; }
+
+Backlight *Mz95V1Board::GetBacklight() { return backlight_; }
+
+void Mz95V1Board::OnStateChanged() {
+  auto state = Application::GetInstance().GetDeviceState();
+
+  if (state == kDeviceStateIdle) {
+    ((PmBoardDisplay *)display_)->StartIdleTimer();
+  } else {
+    ((PmBoardDisplay *)display_)->StopIdleTimer();
+  }
+
+  ((PmBoardDisplay *)display_)->PostDeviceState((int)state);
+
+  if (state == kDeviceStateWifiConfiguring) {
+    auto &wifi_ap = WifiConfigurationAp::GetInstance();
+    char ssid[64];
+    snprintf(ssid, sizeof(ssid), "%s", wifi_ap.GetSsid().c_str());
+    ((PmBoardDisplay *)display_)->ShowWifiConfig(ssid);
+  }
+}
+
+void Mz95V1Board::ToastOpen(uint32_t timeout_ms, const char *text) {
+  if (GetDisplay() == nullptr || GetDisplay()->GetTheme() == nullptr) {
+    return;
+  }
+
+  lv_color_t text_color = LvglThemeManager::GetInstance()
+                              .GetTheme(GetDisplay()->GetTheme()->name())
+                              ->text_color();
+  ToastOpen(timeout_ms, text, text_color);
+}
+
+void Mz95V1Board::ToastOpen(uint32_t timeout_ms, const char *text,
+                            lv_color_t text_color) {
+  if (toast_cont != NULL && toast_label != NULL) {
+    return;
+  }
+  if (display_ == nullptr) {
+    return;
+  }
+
+  if (toast_timer_ == nullptr) {
+    esp_timer_create_args_t timer_args = {
+        .callback =
+            [](void *arg) {
+              Mz95V1Board *board = static_cast<Mz95V1Board *>(arg);
+              DisplayLockGuard lock(board->display_);
+              board->ToastForceClose();
+              ESP_LOGI(TAG, "________________ToastOpen timer ended");
+            },
+        .arg = this,
+        .dispatch_method = ESP_TIMER_TASK,
+        .name = "toast_timer",
+        .skip_unhandled_events = true,
+    };
+    esp_timer_create(&timer_args, &toast_timer_);
+  }
+
+  toast_cont = lv_obj_create(lv_layer_top());
+  lv_obj_set_size(toast_cont, LV_HOR_RES * 2 / 3, LV_SIZE_CONTENT);
+  lv_obj_align(toast_cont, LV_ALIGN_BOTTOM_MID, 0, -12);
+  lv_obj_remove_flag(toast_cont, LV_OBJ_FLAG_SCROLLABLE);
+
+  toast_label = lv_label_create(toast_cont);
+  lv_obj_set_width(toast_label, LV_HOR_RES * 2 / 3 - 16);
+  lv_obj_center(toast_label);
+  lv_label_set_text(toast_label, text);
+  lv_obj_set_style_text_align(toast_label, LV_TEXT_ALIGN_CENTER, 0);
+  lv_label_set_long_mode(toast_label, LV_LABEL_LONG_SCROLL);
+
+  if (GetDisplay() == nullptr || GetDisplay()->GetTheme() == nullptr) {
+    return;
+  }
+
+  if (GetDisplay()->GetTheme()->name() == "light" ||
+      GetDisplay()->GetTheme()->name() == "Light") {
+    lv_obj_set_style_bg_color(toast_cont, lv_color_white(), 0);
+    lv_obj_set_style_text_color(toast_label, text_color, 0);
+  } else {
+    lv_obj_set_style_bg_color(toast_cont, lv_color_black(), 0);
+    lv_obj_set_style_text_color(toast_label, text_color, 0);
+  }
+
+  auto font = LvglThemeManager::GetInstance()
+                  .GetTheme(GetDisplay()->GetTheme()->name())
+                  ->text_font()
+                  ->font();
+  auto bg_color = LvglThemeManager::GetInstance()
+                      .GetTheme(GetDisplay()->GetTheme()->name())
+                      ->background_color();
+  lv_obj_set_style_text_font(toast_label, font, 0);
+  lv_obj_set_style_bg_color(toast_cont, bg_color, 0);
+
+  if (toast_timer_ != nullptr && timeout_ms > 0) {
+    ESP_LOGI(TAG, "________________ToastOpen timer started, timeout=%d",
+             timeout_ms);
+    esp_timer_start_once(toast_timer_, timeout_ms * 1000);
+  }
+}
+
+void Mz95V1Board::ToastForceClose() {
+  if (display_ == nullptr) {
+    return;
+  }
+
+  if (toast_cont != NULL && toast_label != NULL) {
+    lv_obj_delete(toast_cont);
+    toast_cont = NULL;
+    toast_label = NULL;
+  }
+
+  if (toast_timer_ != nullptr) {
+    esp_timer_stop(toast_timer_);
+  }
+}

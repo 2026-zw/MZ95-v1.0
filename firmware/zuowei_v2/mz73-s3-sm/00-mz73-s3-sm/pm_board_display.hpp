@@ -1,0 +1,463 @@
+#pragma once
+
+#include "display/lcd_display.h"
+#include "esp_lv_adapter.h"
+#include "esp_lcd_panel_ops.h"
+#include "lvgl_theme.h"
+#include "page_manager.h"
+#include "app_pages.h"
+#include "page_chat_gif.h"
+#include "app_toast.h"
+#include "weather_service.hpp"
+#include "application.h"
+#include "settings.h"
+#include "esp_timer.h"
+#include "esp_lv_decoder.h"
+#include "esp_littlefs.h"
+#include "ble_vpg_receiver.h"
+#include "vpg_http_download.h"
+#include <cstring>
+#include <cstring>
+#include <ctime>
+
+#define TAG "PmDisplay"
+
+/* 头部舵机命令发送函数（实现在 mz73-s3-sm.cc）*/
+extern void send_head_servo_emotion(const char* emotion);
+
+struct AngleMap {
+    int a_0;
+    int a_90;
+    int a_180;
+    int a_270;
+};
+
+class PmBoardDisplay : public LcdDisplay {
+public:
+    PmBoardDisplay(esp_lcd_panel_io_handle_t panel_io, esp_lcd_panel_handle_t panel,
+                   int width, int height, int offset_x, int offset_y,
+                   bool mirror_x, bool mirror_y, bool swap_xy, AngleMap angle_map
+#ifdef CONFIG_MZ73_DUAL_LCD
+                   , esp_lcd_panel_io_handle_t panel_io_2 = nullptr, esp_lcd_panel_handle_t panel_2 = nullptr
+#endif
+                   )
+        : LcdDisplay(panel_io, panel, width, height)
+#ifdef CONFIG_MZ73_DUAL_LCD
+        , panel_io_2_(panel_io_2), panel_2_(panel_2)
+#endif
+    {
+
+        // Turn panel on
+        ESP_LOGI(TAG, "Turning display on");
+        ESP_ERROR_CHECK(esp_lcd_panel_disp_on_off(panel_, true));
+
+        // Initialize LVGL adapter
+        ESP_LOGI(TAG, "Initialize LVGL adapter");
+        esp_lv_adapter_config_t adapter_cfg = ESP_LV_ADAPTER_DEFAULT_CONFIG();
+        adapter_cfg.task_core_id = -1;
+        adapter_cfg.task_priority = 6;
+        adapter_cfg.task_stack_size = 12240;
+        adapter_cfg.tick_period_ms = 16;
+        adapter_cfg.task_max_delay_ms = 1000;
+        ESP_ERROR_CHECK(esp_lv_adapter_init(&adapter_cfg));
+
+        {
+            esp_vfs_littlefs_conf_t conf = {
+                .base_path = "/assets1",
+                .partition_label = "assets1",
+                .format_if_mount_failed = true,
+            };
+            esp_err_t err = esp_vfs_littlefs_register(&conf);
+            if (err != ESP_OK && err != ESP_ERR_INVALID_STATE) {
+                ESP_LOGW(TAG, "Failed to mount assets1: %s", esp_err_to_name(err));
+            } else {
+                ESP_LOGI(TAG, "assets1 littlefs mounted");
+            }
+        }
+
+        // Register primary display
+        ESP_LOGI(TAG, "Registering LCD display");
+        esp_lv_adapter_display_config_t disp_cfg =
+            ESP_LV_ADAPTER_DISPLAY_SPI_WITH_PSRAM_DEFAULT_CONFIG(
+                panel_,    // LCD 面板句柄
+                panel_io_, // LCD 面板 IO 句柄（某些接口可为 NULL）
+                (uint16_t)width_,       // 水平分辨率
+                (uint16_t)height_,      // 垂直分辨率
+                ESP_LV_ADAPTER_ROTATE_0 // 旋转角度
+            );
+        display_ = esp_lv_adapter_register_display(&disp_cfg);
+
+        if (mirror_x || mirror_y || swap_xy) {
+            esp_lcd_panel_mirror(panel_, mirror_x, mirror_y);
+            if (swap_xy) esp_lcd_panel_swap_xy(panel_, true);
+        }
+
+#ifdef CONFIG_MZ73_DUAL_LCD
+        // Register secondary display
+        if (panel_io_2_ != nullptr && panel_2_ != nullptr) {
+            ESP_LOGI(TAG, "Registering secondary LCD display");
+            ESP_ERROR_CHECK(esp_lcd_panel_disp_on_off(panel_2_, true));
+
+            esp_lv_adapter_display_config_t disp_cfg2 =
+                ESP_LV_ADAPTER_DISPLAY_SPI_WITH_PSRAM_DEFAULT_CONFIG(
+                    panel_2_,
+                    panel_io_2_,
+                    (uint16_t)width_,
+                    (uint16_t)height_,
+                    ESP_LV_ADAPTER_ROTATE_0
+                );
+            display_2_ = esp_lv_adapter_register_display(&disp_cfg2);
+
+            if (mirror_x || mirror_y || swap_xy) {
+                esp_lcd_panel_mirror(panel_2_, mirror_x, mirror_y);
+                if (swap_xy) esp_lcd_panel_swap_xy(panel_2_, true);
+            }
+            ESP_LOGI(TAG, "Secondary display registered: %p", display_2_);
+        }
+#endif
+
+        if (offset_x != 0 || offset_y != 0) {
+            lv_display_set_offset(display_, offset_x, offset_y);
+        }
+
+        esp_lv_decoder_handle_t decoder_handle = NULL;
+        esp_lv_decoder_init(&decoder_handle);
+
+        ESP_ERROR_CHECK(esp_lv_adapter_start());
+
+        {
+          DisplayLockGuard lock(this);
+          if (pm_)
+            return;
+
+          pm_ = pm_create(lv_display_get_default());
+          if (!pm_)
+            return;
+
+          app_pages_register_all(pm_);
+          app_toast_init();
+          pm_on_action(pm_, &PmBoardDisplay::OnPageResult, this);
+          pm_push(pm_, app_page(APP_PAGE_CHAT_GIF));
+
+          esp_timer_create_args_t update_args = {
+              .callback = &PmBoardDisplay::UpdateTimerCallback,
+              .arg = this,
+              .dispatch_method = ESP_TIMER_TASK,
+              .name = "pm_update_timer",
+              .skip_unhandled_events = true,
+          };
+          esp_timer_create(&update_args, &update_timer_);
+          esp_timer_start_periodic(update_timer_, 1000000);
+
+        }
+
+#ifdef CONFIG_MZ73_DUAL_LCD
+        // 初始化第二块屏的 page manager（显示 VPG 表情动画）
+        if (display_2_ != nullptr) {
+            DisplayLockGuard lock(this);
+            // 切换默认 display，让 pm_create 和 page UI 创建到第二块屏上
+            lv_display_t *orig_default = lv_display_get_default();
+            lv_display_set_default(display_2_);
+            pm_2_ = pm_create(display_2_);
+            if (pm_2_) {
+                app_pages_register_all(pm_2_);
+#if defined(CONFIG_MZ73_DUAL_LCD_DIFF_EMOJI)
+                pm_push(pm_2_, app_page(APP_PAGE_CHAT_GIF_SEC));
+                ESP_LOGI(TAG, "Secondary page manager with DIFFERENT emoji set (LXH)");
+#elif defined(CONFIG_MZ73_DUAL_LCD_LR_EMOJI)
+                pm_push(pm_2_, app_page(APP_PAGE_CHAT_GIF_SEC));
+                ESP_LOGI(TAG, "Secondary page manager with LR emoji set (Right)");
+#else
+                pm_push(pm_2_, app_page(APP_PAGE_CHAT_GIF));
+                ESP_LOGI(TAG, "Secondary page manager with SAME emoji set");
+#endif
+            }
+            // 恢复默认 display 为主屏
+            lv_display_set_default(orig_default);
+        }
+#endif
+
+        esp_timer_create_args_t idle_args = {
+            .callback = &PmBoardDisplay::IdleTimerCallback,
+            .arg = this,
+            .dispatch_method = ESP_TIMER_TASK,
+            .name = "pm_idle_timer",
+            .skip_unhandled_events = true,
+        };
+        esp_timer_create(&idle_args, &idle_timer_);
+    }
+
+    ~PmBoardDisplay() {
+#ifdef CONFIG_MZ73_DUAL_LCD
+        if (pm_2_) { pm_destroy(pm_2_); pm_2_ = nullptr; }
+#endif
+        if (update_timer_) { esp_timer_stop(update_timer_); esp_timer_delete(update_timer_); }
+        if (idle_timer_) { esp_timer_stop(idle_timer_); esp_timer_delete(idle_timer_); }
+        if (pm_) pm_destroy(pm_);
+    }
+
+    pm_t* GetPageManager() { return pm_; }
+
+    bool PagesReady() const { return pm_ != nullptr; }
+
+    void ShowWifiConfig(const char *ssid) {
+        char ssid_buf[64];
+        snprintf(ssid_buf, sizeof(ssid_buf), "%s", ssid);
+        DisplayLockGuard lock(this);
+        if (!pm_) return;
+        StopIdleTimer();
+        pm_push(pm_, app_page(APP_PAGE_WIFI_CONFIG));
+        if (ssid) {
+            app_wifi_config_event_t evt;
+            snprintf(evt.ssid, sizeof(evt.ssid), "%s", ssid_buf);
+            pm_send_event(pm_, APP_EVT_WIFI_CONFIG_SSID, &evt, sizeof(evt));
+        }
+    }
+
+    void StartIdleTimer() {
+        if (idle_timer_) {
+            esp_timer_stop(idle_timer_);
+            esp_timer_start_once(idle_timer_, 20 * 1000 * 1000ULL);
+        }
+    }
+
+    void StopIdleTimer() {
+        if (idle_timer_) {
+            esp_timer_stop(idle_timer_);
+        }
+    }
+
+    void PostMusicProgress(int current, int total) {
+        if (!pm_) return;
+        app_music_progress_t evt = { .current = current, .total = total };
+        pm_send_event(pm_, APP_EVT_MUSIC_PROGRESS, &evt, sizeof(evt));
+    }
+
+    void PostMusicTitle(const char *title) {
+        if (!pm_) return;
+        pm_send_event(pm_, APP_EVT_MUSIC_TITLE, title, strlen(title) + 1);
+    }
+
+    void PostMusicLyric(const char *lyric) {
+        if (!pm_) return;
+        pm_send_event(pm_, APP_EVT_MUSIC_LYRIC, lyric, strlen(lyric) + 1);
+    }
+
+    void PostMusicState(bool playing) {
+        if (!pm_) return;
+        app_music_state_t evt = { .playing = playing };
+        pm_send_event(pm_, APP_EVT_MUSIC_PLAY_STATE, &evt, sizeof(evt));
+    }
+
+    void HideMusicProgress() {
+        if (!pm_) return;
+        pm_send_event(pm_, APP_EVT_MUSIC_HIDE, NULL, 0);
+    }
+
+    void PostDeviceState(int state) {
+        if (!pm_) return;
+        app_state_event_t evt = { .state = state };
+        pm_send_event(pm_, APP_EVT_DEVICE_STATE, &evt, sizeof(evt));
+    }
+
+    // --- Override all virtuals that reference SetupUI widgets ---
+
+    void SetEmotion(const char* emotion) override {
+        if (!pm_ || !emotion) return;
+        app_emotion_event_t evt;
+        snprintf(evt.emotion, sizeof(evt.emotion), "%s", emotion);
+        pm_send_event(pm_, APP_EVT_EMOTION_CHANGE, &evt, sizeof(evt));
+
+#ifdef CONFIG_MZ73_DUAL_LCD
+        if (pm_2_) {
+            pm_send_event(pm_2_, APP_EVT_EMOTION_CHANGE, &evt, sizeof(evt));
+        }
+#endif
+
+        /* 发送舵机动作命令 */
+        send_head_servo_emotion(emotion);
+    }
+
+    void SetChatMessage(const char* role, const char* content) override {
+        if (!pm_ || !role || !content) return;
+        app_chat_msg_t evt;
+        snprintf(evt.role, sizeof(evt.role), "%s", role);
+        snprintf(evt.text, sizeof(evt.text), "%s", content);
+        pm_send_event(pm_, APP_EVT_CHAT_MESSAGE, &evt, sizeof(evt));
+    }
+
+    void SetStatus(const char* status) override {
+        if (!pm_ || !status) return;
+        app_status_event_t evt;
+        snprintf(evt.text, sizeof(evt.text), "%s", status);
+        pm_send_event(pm_, APP_EVT_STATUS_TEXT, &evt, sizeof(evt));
+    }
+
+    void ShowNotification(const char* notification, int duration_ms = 3000) override {
+        // Toast is handled externally via lv_layer_top() in mz19-dqy-s3.cc
+    }
+
+    void ShowNotification(const std::string& notification, int duration_ms = 3000) override {
+        // Toast is handled externally via lv_layer_top() in mz19-dqy-s3.cc
+    }
+
+    void SetTheme(Theme* theme) override {
+        // Pages handle their own styling; just store the theme pointer
+        current_theme_ = theme;
+        Settings settings("display", true);
+        settings.SetString("theme", theme->name());
+    }
+
+    void UpdateStatusBar(bool update_all = false) override {
+        // No status bar — pages handle their own UI
+    }
+
+    void SetPowerSaveMode(bool on) override {
+        // Just manage the PM lock; no UI widgets to update
+        // if (pm_lock_) {
+        //     if (on) {
+        //         esp_pm_lock_release(pm_lock_);
+        //     } else {
+        //         esp_pm_lock_acquire(pm_lock_);
+        //     }
+        // }
+    }
+
+    void SetPreviewImage(std::unique_ptr<LvglImage> image) override {
+        // No preview image widget — pages handle all display
+    }
+
+    bool SnapshotToJpeg(std::string& jpeg_data, int quality = 80) override {
+        return false;
+    }
+
+private:
+    pm_t* pm_ = nullptr;
+    esp_timer_handle_t update_timer_ = nullptr;
+    esp_timer_handle_t idle_timer_ = nullptr;
+
+#ifdef CONFIG_MZ73_DUAL_LCD
+    esp_lcd_panel_io_handle_t panel_io_2_ = nullptr;
+    esp_lcd_panel_handle_t panel_2_ = nullptr;
+    lv_display_t* display_2_ = nullptr;
+    pm_t* pm_2_ = nullptr;
+#endif
+
+    void StartUpdateTimer() {
+        if (update_timer_) esp_timer_start_periodic(update_timer_, 1000000);
+    }
+
+    void StopUpdateTimer() {
+        if (update_timer_) esp_timer_stop(update_timer_);
+    }
+
+    static void UpdateTimerCallback(void* arg) {
+        auto* self = static_cast<PmBoardDisplay*>(arg);
+        self->PostTimeWeatherUpdate();
+    }
+
+    void PostTimeWeatherUpdate() {
+        if (!pm_) return;
+
+        auto* ws = WeatherService::GetInstance();
+
+        time_t now = time(nullptr);
+        struct tm* t = localtime(&now);
+        app_time_event_t te;
+        strftime(te.time, sizeof(te.time), "%H:%M", t);
+        snprintf(te.date, sizeof(te.date), "%d年%d月%d日",
+                 t->tm_year + 1900, t->tm_mon + 1, t->tm_mday);
+        const char* weekdays[] = {"星期日", "星期一", "星期二", "星期三", "星期四", "星期五", "星期六"};
+        snprintf(te.weekday, sizeof(te.weekday), "%s", weekdays[t->tm_wday]);
+        app_cache_time(&te);
+        pm_send_event(pm_, APP_EVT_TIME_UPDATE, &te, sizeof(te));
+
+        std::string weather = ws->GetWeather();
+        std::string temp = ws->GetTemperature();
+        if (!weather.empty() && weather != "—" && !temp.empty()) {
+            app_weather_event_t we;
+            snprintf(we.weather, sizeof(we.weather), "%s", weather.c_str());
+            snprintf(we.temp, sizeof(we.temp), "%s", temp.c_str());
+            snprintf(we.city, sizeof(we.city), "%s", ws->GetWeatherData().city.c_str());
+            app_cache_weather(&we);
+            pm_send_event(pm_, APP_EVT_WEATHER_UPDATE, &we, sizeof(we));
+        }
+
+        LunarDate lunar = ws->GetLunarDate();
+        if (lunar.year > 0) {
+            app_lunar_event_t le;
+            std::string lunar_str = lunar.ToString();
+            snprintf(le.lunar_date, sizeof(le.lunar_date), "%s", lunar_str.c_str());
+            app_cache_lunar(&le);
+            pm_send_event(pm_, APP_EVT_LUNAR_UPDATE, &le, sizeof(le));
+        }
+    }
+
+    static void IdleTimerCallback(void* arg) {
+    }
+
+    static void OnPageResult(pm_page_t *page, int action_id,
+                              const void *data, size_t data_len, void *user_data) {
+        (void)user_data;
+        if (action_id == APP_ACTION_CHAT_TOGGLE) {
+            Application::GetInstance().ToggleChatState();
+        } else if (action_id == APP_ACTION_INIT_BLE_VPG) {
+            PmBoardDisplay::InitBleVpg();
+        }
+    }
+
+public:
+    static void InitBleVpg();
+    static void StartVpgDownload(const char *url);
+
+private:
+    static void OnBleVpgUrlCb(const char *url);
+    static void OnVpgProgressCb(uint8_t percent, uint8_t stage);
+    static void OnVpgDoneCb(const char *path, bool success);
+    static void OnBleStatusCb(bool connected, bool advertising);
+};
+
+inline void PmBoardDisplay::InitBleVpg() {
+    Application::GetInstance().SuspendProtocol();
+    // SuspendProtocol() uses Schedule() which is async — wait for the main
+    // event loop to actually destroy Protocol before init'ing BLE.
+    // Without this delay, a second download can get stuck at 0% because
+    // the previous Protocol hasn't fully released resources (audio channel,
+    // network sockets) yet.
+    vTaskDelay(pdMS_TO_TICKS(500));
+    ble_vpg_receiver_init(&PmBoardDisplay::OnBleVpgUrlCb);
+    ble_vpg_receiver_set_status_cb(&PmBoardDisplay::OnBleStatusCb);
+    vpg_http_download_set_progress_cb(&PmBoardDisplay::OnVpgProgressCb);
+    vpg_http_download_set_done_cb(&PmBoardDisplay::OnVpgDoneCb);
+    app_ble_status_update(false, true);
+}
+
+inline void PmBoardDisplay::StartVpgDownload(const char *url) {
+    if (!url) return;
+    OnVpgProgressCb(0, 0);
+    vpg_http_download(url);
+}
+
+inline void PmBoardDisplay::OnBleVpgUrlCb(const char *url) {
+    if (!url) return;
+    ESP_LOGI(TAG, "BLE received URL: %s", url);
+    StartVpgDownload(url);
+}
+
+inline void PmBoardDisplay::OnVpgProgressCb(uint8_t percent, uint8_t stage) {
+    app_vpg_dl_progress(percent, stage);
+}
+
+inline void PmBoardDisplay::OnVpgDoneCb(const char *path, bool success) {
+    ESP_LOGI(TAG, "VPG done: %s, success=%d", path ? path : "null", success);
+    app_vpg_dl_done(path, success, success ? 0 : 8);
+    bool notified = ble_vpg_receiver_notify(success ? BLE_RESP_OK : BLE_RESP_FAIL);
+    ESP_LOGI(TAG, "BLE notify result: %d", notified);
+    vTaskDelay(pdMS_TO_TICKS(500));
+    ble_vpg_receiver_deinit();
+    Application::GetInstance().ResumeProtocol();
+}
+
+inline void PmBoardDisplay::OnBleStatusCb(bool connected, bool advertising) {
+    app_ble_status_update(connected, advertising);
+}

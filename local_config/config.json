@@ -1,0 +1,11 @@
+{
+	"audio_config": {
+		"frame_size": 60,
+		"server_aec": false
+	},
+	"ext_net_handle": false,
+	"ext_osal_handle": true,
+	"lite_mode": true,
+	"appkey":"7b395237361263b203dc1b1151cbef91",
+	"blufi_wifi" : true
+}

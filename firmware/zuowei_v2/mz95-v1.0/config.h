@@ -1,0 +1,123 @@
+#ifndef _BOARD_CONFIG_H_
+#define _BOARD_CONFIG_H_
+
+#include <driver/gpio.h>
+
+#define BOOT_BUTTON_GPIO GPIO_NUM_0
+#define DC_IN_GPIO GPIO_NUM_16
+#define VBAT_DET_GPIO GPIO_NUM_8
+#define MCU_SLEEP_GPIO GPIO_NUM_1
+
+// DC/USB 插入检测（原理图：VBUS --R6(1K)--> DC_IN/GPIO16 --R7(2K)--> GND）。
+// 插入时约 3.3V 为高电平，拔掉时被 R7 拉到 0V。
+// 用于「无操作自动关机」：只在电池供电时才自动关机。
+#define DC_IN_ACTIVE_LEVEL 1
+
+// 单根线，三个触摸按键
+#define TOUCH_TX GPIO_NUM_21
+
+// motor
+#define MOTO1_EN GPIO_NUM_14  //震动马达
+
+//6824
+#define CODEC_TX_GPIO GPIO_NUM_2
+#define CODEC_RX_GPIO GPIO_NUM_3
+
+#define CONFIG_POWER_ON_SOUNDS
+#define CONFIG_NET_STA_SOUNDS
+
+//monitor
+#define LCD_BL_GPIO GPIO_NUM_17
+#define LCD_CS_GPIO GPIO_NUM_47
+#define LCD_CLK_GPIO GPIO_NUM_41
+#define LCD_RESET_GPIO GPIO_NUM_48
+#define LCD_SDA_GPIO GPIO_NUM_40
+#define LCD_DC_GPIO GPIO_NUM_39
+
+//G sensor
+#define I2C_SCL_GPIO GPIO_NUM_46
+#define I2C_SDA_GPIO GPIO_NUM_45
+
+//4G
+#define RX_4G_GPIO GPIO_NUM_44
+#define TX_4G_GPIO GPIO_NUM_43
+
+
+// LCD Resolution Configuration
+#ifdef CONFIG_MZ73_LCD_ST7796_240X240
+#define DISPLAY_WIDTH 240
+#define DISPLAY_HEIGHT 240
+#define DISPLAY_OFFSET_X 0
+#define DISPLAY_OFFSET_Y 0
+#define DISPLAY_MIRROR_X false
+#define DISPLAY_MIRROR_Y false
+#define DISPLAY_SWAP_XY false
+#define DISPLAY_INVERT_COLOR true
+#define DISPLAY_RGB_ORDER LCD_RGB_ELEMENT_ORDER_RGB
+#elif defined(CONFIG_MZ73_LCD_GC9D01_240X240)
+#define DISPLAY_WIDTH 240
+#define DISPLAY_HEIGHT 240
+#define DISPLAY_OFFSET_X 0
+#define DISPLAY_OFFSET_Y 0
+#define DISPLAY_RGB_ORDER LCD_RGB_ELEMENT_ORDER_RGB
+#elif defined(CONFIG_MZ73_LCD_ST7735P3_128X128)
+#define DISPLAY_WIDTH 128
+#define DISPLAY_HEIGHT 160
+#define DISPLAY_OFFSET_X 0
+#define DISPLAY_OFFSET_Y 14
+#define DISPLAY_MIRROR_X true
+#define DISPLAY_MIRROR_Y true
+#define DISPLAY_SWAP_XY false
+#define DISPLAY_INVERT_COLOR true
+#define DISPLAY_RGB_ORDER LCD_RGB_ELEMENT_ORDER_BGR
+#elif defined(CONFIG_MZ73_LCD_GC9D01N_160X160)
+// GC9D01N 160x160 —— 独立驱动 esp_lcd_gc9d01n（GZP2/AI_LX_GZP2_FP 移植）
+// 时序取源板实测可用值：SPI mode 0、40MHz、不反色、RGB。
+#define DISPLAY_WIDTH 160
+#define DISPLAY_HEIGHT 160
+#define DISPLAY_OFFSET_X 0
+#define DISPLAY_OFFSET_Y 0
+#define DISPLAY_MIRROR_X false
+#define DISPLAY_MIRROR_Y false
+#define DISPLAY_SWAP_XY false
+#define DISPLAY_INVERT_COLOR false
+#define DISPLAY_RGB_ORDER LCD_RGB_ELEMENT_ORDER_RGB
+#define DISPLAY_SPI_MODE 0
+#define DISPLAY_PCLK_HZ (40 * 1000 * 1000)
+#else
+// Default: CONFIG_MZ73_LCD_GC9D01_160X160
+#define DISPLAY_WIDTH 160
+#define DISPLAY_HEIGHT 160
+#define DISPLAY_OFFSET_X 0
+#define DISPLAY_OFFSET_Y 0
+#define DISPLAY_RGB_ORDER LCD_RGB_ELEMENT_ORDER_RGB
+#endif
+
+// 其余面板沿用本板原有 SPI 时序（mode 3 / 20MHz），仅 GC9D01N 分支在上方覆盖。
+#ifndef DISPLAY_SPI_MODE
+#define DISPLAY_SPI_MODE 3
+#endif
+#ifndef DISPLAY_PCLK_HZ
+#define DISPLAY_PCLK_HZ (20 * 1000 * 1000)
+#endif
+
+#ifndef DISPLAY_INVERT_COLOR
+#define DISPLAY_INVERT_COLOR false
+#endif
+#ifndef DISPLAY_SWAP_XY
+#define DISPLAY_SWAP_XY false
+#endif
+#ifndef DISPLAY_MIRROR_X
+#define DISPLAY_MIRROR_X false
+#endif
+#ifndef DISPLAY_MIRROR_Y
+#define DISPLAY_MIRROR_Y false
+#endif
+#ifndef DISPLAY_RGB_ORDER
+#define DISPLAY_RGB_ORDER LCD_RGB_ELEMENT_ORDER_RGB
+#endif
+
+#define DISPLAY_BACKLIGHT_OUTPUT_INVERT false
+
+
+#endif // _BOARD_CONFIG_H_
