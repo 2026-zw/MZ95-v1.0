@@ -3,7 +3,22 @@
 #include <stdlib.h>
 #include <string.h>
 
+#ifdef ESP_PLATFORM
+#include "esp_lv_adapter.h"
+#endif
+
 static const char *TAG = "PageManager";
+
+/* Producers (esp_timer / BLE / HTTP / protocol tasks) must never block on LVGL
+ * for long: wait at most this long for the adapter lock. On timeout nothing is
+ * lost -- the event is already in the lock-free queue and pm_drain_timer_cb()
+ * delivers it from the LVGL thread. */
+#define PM_LVGL_LOCK_TIMEOUT_MS 100
+
+/* Period of the LVGL-thread safety net that drains the event queue. It makes
+ * delivery independent of any producer managing to win the lock race.
+ * 0 disables the timer (delivery then relies on lv_async_call() only). */
+#define PM_EVENT_DRAIN_PERIOD_MS 20
 
 /* ---- Platform: memory ---- */
 
@@ -112,6 +127,8 @@ typedef struct pm_t {
   pm_atomic_event_ptr event_head;
   pm_action_cb_t action_handler;
   void *action_handler_ud;
+  lv_timer_t *drain_timer;   /* LVGL-thread safety net for event delivery */
+  unsigned lock_miss_count;  /* diagnostics only; rate-limits the warning below */
 } pm_t;
 
 /* ---- Internal helpers ---- */
@@ -214,6 +231,52 @@ static void pm_event_process_async(void *arg) {
   }
 }
 
+/*
+ * lv_async_call() creates an LVGL timer and therefore mutates LVGL's global
+ * timer list. Producers may call pm_send_event() from arbitrary tasks, so
+ * serialize that operation with the adapter's LVGL worker. The adapter is
+ * only available in the ESP-IDF build; the standalone simulator keeps its
+ * original single-threaded behavior.
+ *
+ * The wait is deliberately bounded: a page callback that blocks the LVGL
+ * worker (or a lock-order mistake elsewhere) must not be able to stall a
+ * producer thread. Losing this race costs nothing, because the event is
+ * already in the lock-free queue and pm_drain_timer_cb() picks it up.
+ */
+static void pm_schedule_event_processing(pm_t *pm) {
+#ifdef ESP_PLATFORM
+  if (esp_lv_adapter_lock(PM_LVGL_LOCK_TIMEOUT_MS) != ESP_OK) {
+    /* Rate-limited: a busy worker would otherwise flood the log. */
+    if ((pm->lock_miss_count++ % 16u) == 0u) {
+      PM_LOGE(TAG, "LVGL busy > %d ms, event left for drain timer (miss #%u)",
+              PM_LVGL_LOCK_TIMEOUT_MS, pm->lock_miss_count);
+    }
+    return;
+  }
+#endif
+
+  lv_async_call(pm_event_process_async, pm);
+
+#ifdef ESP_PLATFORM
+  esp_lv_adapter_unlock();
+#endif
+}
+
+/*
+ * Safety net. Always runs in the LVGL worker thread (inside lv_timer_handler),
+ * so it may touch LVGL directly and needs no lock. It guarantees that queued
+ * events are delivered even when every producer failed to schedule an
+ * lv_async_call() within the bounded wait above.
+ */
+static void pm_drain_timer_cb(lv_timer_t *timer) {
+  /* 本仓库的 LVGL 里 lv_timer_t 是 opaque 类型（公开头文件不含结构体定义），
+     取 user_data 必须走公开 API；user_data 就是 lv_timer_create() 的第三个参数 pm。 */
+  pm_t *pm = (pm_t *)lv_timer_get_user_data(timer);
+  if (pm) {
+    pm_event_process_async(pm);
+  }
+}
+
 void pm_send_event(pm_t *pm, int event_id, const void *data, size_t data_len) {
   if (!pm)
     return;
@@ -239,7 +302,7 @@ void pm_send_event(pm_t *pm, int event_id, const void *data, size_t data_len) {
 
   event_queue_push(&pm->event_head, node);
 
-  lv_async_call(pm_event_process_async, pm);
+  pm_schedule_event_processing(pm);
 }
 
 void pm_on_action(pm_t *pm, pm_action_cb_t handler,
@@ -318,6 +381,15 @@ pm_t *pm_create(lv_display_t *disp) {
     return NULL;
   }
 
+#if PM_EVENT_DRAIN_PERIOD_MS > 0
+  /* Safety net on the LVGL thread: delivers queued events even if no producer
+   * managed to schedule an lv_async_call() within its bounded lock wait. */
+  pm->drain_timer = lv_timer_create(pm_drain_timer_cb, PM_EVENT_DRAIN_PERIOD_MS, pm);
+  if (!pm->drain_timer) {
+    PM_LOGE(TAG, "Failed to create the event drain timer");
+  }
+#endif
+
   PM_LOGI(TAG, "Created page manager %dx%d", w, h);
   return pm;
 }
@@ -325,6 +397,16 @@ pm_t *pm_create(lv_display_t *disp) {
 void pm_destroy(pm_t *pm) {
   if (!pm)
     return;
+
+#if PM_EVENT_DRAIN_PERIOD_MS > 0
+  /* Delete the timer first so it cannot fire on a half-freed pm_t. NOTE: as
+   * with the lv_obj_del() calls below, this expects the caller to hold the
+   * LVGL lock while destroying the page manager. */
+  if (pm->drain_timer) {
+    lv_timer_delete(pm->drain_timer);
+    pm->drain_timer = NULL;
+  }
+#endif
 
   for (int i = pm->stack_depth - 1; i >= 0; i--) {
     page_do_destroy(pm->stack[i]);
@@ -572,7 +654,7 @@ void pm_broadcast_event(pm_t *pm, int event_id, const void *data, size_t data_le
 
   event_queue_push(&pm->event_head, node);
 
-  lv_async_call(pm_event_process_async, pm);
+  pm_schedule_event_processing(pm);
 }
 
 void pm_push_with_data(pm_t *pm, pm_page_t *page,

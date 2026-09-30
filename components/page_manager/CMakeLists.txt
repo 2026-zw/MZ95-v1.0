@@ -11,6 +11,7 @@ if(COMMAND idf_component_register)
         SRCS ${PM_SOURCES}
         INCLUDE_DIRS ${PM_INCLUDE_DIRS}
         REQUIRES lvgl
+        PRIV_REQUIRES espressif__esp_lvgl_adapter
     )
 else()
     # Standard CMake library mode
