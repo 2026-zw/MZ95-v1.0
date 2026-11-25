@@ -1,0 +1,2 @@
+CONFIG_BOARD_PATH="../../firmware/zuowei_v2/mz73-s3-sm/00-mz73-s3-sm"
+CONFIG_CUSTOM_BOARD_TYPE="mz73-s3-sm"

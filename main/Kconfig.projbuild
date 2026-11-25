@@ -1,0 +1,644 @@
+menu "Xiaozhi Assistant"
+
+config OTA_URL
+    string "Default OTA URL"
+    default "https://api.tenclass.net/xiaozhi/ota/"
+    help
+        The application will access this URL to check for new firmwares and server address.
+
+config USE_CUSTOM_OTA
+    bool "Use Custom OTA"
+    default n
+    help
+        Enable Custom OTA
+
+config CUSTOM_OTA_VERSION_URL
+    depends on USE_CUSTOM_OTA
+    string "Custom OTA Version URL"
+    default "http://xiaozhi.doit.am/ota/ota.php"
+    help
+        The application will access this URL to check for updates.
+
+config CONNECTION_FORCE_FIXED_WEBSOCKET
+    bool "Force Fixed Websocket"
+    default n
+    help
+        Force Fixed Websocket
+
+config WEBSOCKET_URL
+    depends on CONNECTION_FORCE_FIXED_WEBSOCKET
+    string "Websocket URL"
+    default "wss://api.tenclass.net/xiaozhi/v1/"
+    help
+        Communication with the server through websocket after wake up.
+
+config WEBSOCKET_ACCESS_TOKEN
+    depends on CONNECTION_FORCE_FIXED_WEBSOCKET
+    string "Websocket Access Token"
+    default "test-token"
+    help
+        Access token for websocket communication.
+choice
+    prompt "Flash Assets"
+    default FLASH_DEFAULT_ASSETS
+    help
+        Select the assets to flash.
+
+    config FLASH_NONE_ASSETS
+        bool "Do not flash assets"
+    config FLASH_DEFAULT_ASSETS
+        bool "Flash Default Assets"
+    config FLASH_CUSTOM_ASSETS
+        bool "Flash Custom Assets"
+endchoice
+
+config CUSTOM_ASSETS_FILE
+    depends on FLASH_CUSTOM_ASSETS
+    string "Custom Assets File"
+    default "assets.bin"
+    help
+        The custom assets file to flash.
+        It can be a local file relative to the project directory or a remote url.
+
+choice
+    prompt "Default Language"
+    default LANGUAGE_ZH_CN
+    help
+        Select device display language
+
+    config LANGUAGE_ZH_CN
+        bool "Chinese"
+    config LANGUAGE_ZH_TW
+        bool "Chinese Traditional"
+    config LANGUAGE_EN_US
+        bool "English"
+    config LANGUAGE_JA_JP
+        bool "Japanese"
+    config LANGUAGE_KO_KR
+        bool "Korean"
+    config LANGUAGE_VI_VN
+        bool "Vietnamese"
+    config LANGUAGE_TH_TH
+        bool "Thai"
+    config LANGUAGE_DE_DE
+        bool "German"
+    config LANGUAGE_FR_FR
+        bool "French"
+    config LANGUAGE_ES_ES
+        bool "Spanish"
+    config LANGUAGE_IT_IT
+        bool "Italian"
+    config LANGUAGE_RU_RU
+        bool "Russian"
+    config LANGUAGE_AR_SA
+        bool "Arabic"
+    config LANGUAGE_HI_IN
+        bool "Hindi"
+    config LANGUAGE_PT_PT
+        bool "Portuguese"
+    config LANGUAGE_PL_PL
+        bool "Polish"
+    config LANGUAGE_CS_CZ
+        bool "Czech"
+    config LANGUAGE_FI_FI
+        bool "Finnish"
+    config LANGUAGE_TR_TR
+        bool "Turkish"
+    config LANGUAGE_ID_ID
+        bool "Indonesian"
+    config LANGUAGE_UK_UA
+        bool "Ukrainian"
+    config LANGUAGE_RO_RO
+        bool "Romanian"
+endchoice
+
+config BOARD_PATH
+    string "Board Path"
+    default "../../firmware/zuowei_v2/mz95-v1.0"
+    help
+        Board Path
+
+config CUSTOM_BOARD_TYPE
+    string "custom board type"
+    default ""
+    help
+        自定义板型名称，当存在时就直接用这个名称，而不是用文件夹名称
+
+config ASSETS_PATH
+    string "Assets Path"
+    default "assets"
+    help
+        Assets Path
+
+config ASSETS_FIX_PATH
+    string "Assets Fix Path"
+    default ""
+    help
+        Assets Fix Path
+
+choice DISPLAY_STYLE
+    prompt "Select display style"
+    default USE_DEFAULT_MESSAGE_STYLE
+    help
+        Select display style for Xiaozhi device
+
+    config USE_DEFAULT_MESSAGE_STYLE
+        bool "Enable default message style"
+
+    config USE_WECHAT_MESSAGE_STYLE
+        bool "Enable WeChat Message Style"
+
+    config USE_EMOTE_MESSAGE_STYLE
+        bool "Emote animation style"
+        depends on BOARD_TYPE_ESP_BOX_3 || BOARD_TYPE_ECHOEAR
+endchoice
+
+choice WAKE_WORD_TYPE
+    prompt "Wake Word Implementation Type"
+    default USE_AFE_WAKE_WORD if (IDF_TARGET_ESP32S3 || IDF_TARGET_ESP32P4) && SPIRAM
+    default WAKE_WORD_DISABLED
+    help
+        Choose the type of wake word implementation to use
+
+    config WAKE_WORD_DISABLED
+        bool "Disabled"
+        help
+            Disable wake word detection
+
+    config USE_ESP_WAKE_WORD
+        bool "Wakenet model without AFE"
+        depends on IDF_TARGET_ESP32C3 || IDF_TARGET_ESP32C5 || IDF_TARGET_ESP32C6 || (IDF_TARGET_ESP32 && SPIRAM)
+        help
+            Support ESP32 C3、ESP32 C5 与 ESP32 C6, and (ESP32 with PSRAM)
+
+    config USE_AFE_WAKE_WORD
+        bool "Wakenet model with AFE"
+        depends on (IDF_TARGET_ESP32S3 || IDF_TARGET_ESP32P4) && SPIRAM
+        help
+            Support AEC if available, requires ESP32 S3 and PSRAM
+
+    config USE_CUSTOM_WAKE_WORD
+        bool "Multinet model (Custom Wake Word)"
+        depends on (IDF_TARGET_ESP32S3 || IDF_TARGET_ESP32P4) && SPIRAM
+        help
+            Requires ESP32 S3 and PSRAM
+
+endchoice
+
+config CUSTOM_WAKE_WORD
+    string "Custom Wake Word"
+    default "xiao tu dou"
+    depends on USE_CUSTOM_WAKE_WORD
+    help
+        Custom Wake Word, use pinyin for Chinese, separated by spaces
+
+config CUSTOM_WAKE_WORD_DISPLAY
+    string "Custom Wake Word Display"
+    default "小土豆"
+    depends on USE_CUSTOM_WAKE_WORD
+    help
+        Greeting sent to the server after wake word detection
+
+config CUSTOM_WAKE_WORD_THRESHOLD
+    int "Custom Wake Word Threshold (%)"
+    default 20
+    range 1 99
+    depends on USE_CUSTOM_WAKE_WORD
+    help
+        Custom Wake Word Threshold, range 1-99, the smaller the more sensitive, default 20
+
+config SEND_WAKE_WORD_DATA
+    bool "Send Wake Word Data"
+    default y
+    depends on USE_AFE_WAKE_WORD || USE_CUSTOM_WAKE_WORD
+    help
+        Send wake word data to the server as the first message of the conversation and wait for response
+        
+config USE_AUDIO_PROCESSOR
+    bool "Enable Audio Noise Reduction"
+    default y
+    depends on (IDF_TARGET_ESP32S3 || IDF_TARGET_ESP32P4) && SPIRAM
+    help
+        Requires ESP32 S3 and PSRAM
+
+config USE_DEVICE_AEC
+    bool "Enable Device-Side AEC"
+    default n
+    help
+        因为性能不够，不建议和微信聊天界面风格同时开启
+config DEVICE_AEC_DEFAULT_OFF
+    bool "Device-Side AEC default off"
+    default y
+    depends on USE_DEVICE_AEC
+    help 
+        是否默认开启实时打断模式（默认关闭实时打断）
+
+config USE_SERVER_AEC
+    bool "Enable Server-Side AEC (Unstable)"
+    default n
+    help
+        To work perperly, server-side AEC requires server support
+
+config USE_AUDIO_DEBUGGER
+    bool "Enable Audio Debugger"
+    default n
+    help
+        Enable audio debugger, send audio data through UDP to the host machine
+
+config AUDIO_DEBUG_UDP_SERVER
+    string "Audio Debug UDP Server Address"
+    default "192.168.2.100:8000"
+    depends on USE_AUDIO_DEBUGGER
+    help
+        UDP server address, format: IP:PORT, used to receive audio debugging data
+
+config USE_ACOUSTIC_WIFI_PROVISIONING
+    bool "Enable Acoustic WiFi Provisioning"
+    default n
+    help
+        Enable acoustic WiFi provisioning, use audio signal to transmit WiFi configuration data
+
+config RECEIVE_CUSTOM_MESSAGE
+    bool "Enable Custom Message Reception"
+    default n
+    help
+        Enable custom message reception, allow the device to receive custom messages from the server (preferably through the MQTT protocol)
+
+menu "TAIJIPAI_S3_CONFIG"
+    depends on BOARD_TYPE_ESP32S3_Taiji_Pi
+    choice I2S_TYPE_TAIJIPI_S3
+        prompt "taiji-pi-S3 I2S Type"
+        default TAIJIPAI_I2S_TYPE_STD
+        help
+            I2S 类型选择
+        config TAIJIPAI_I2S_TYPE_STD
+            bool "I2S Type STD"
+        config TAIJIPAI_I2S_TYPE_PDM
+            bool "I2S Type PDM"
+    endchoice
+
+    config I2S_USE_2SLOT
+    bool "Enable I2S 2 Slot"
+    default n
+    help
+        启动双声道
+endmenu
+
+config SPEAKING_FIRST_MUTE_TIME
+    int "Time to mute before speaking"
+    default 0
+    help
+        讲话之前静音时间
+
+menu "wifi"
+    menu "wifi config mode"
+        choice
+            prompt "Net Configuration"
+            default USE_SOFTAP_NET_CONFIGURING
+            help
+                Select net configuration
+
+            config USE_SOFTAP_NET_CONFIGURING
+                bool "SoftAP"
+            config USE_BLUFI_NET_CONFIGURING
+                select BLUFI_WIFICFG_ENABLED
+                bool "Blufi"
+        endchoice
+
+        config WIFI_CONFIG_MODE_SSID_PREFIX
+            # depends on USE_SOFTAP_NET_CONFIGURING
+            string "wifi config mode ssid prefix"
+            default "xiaozhi"
+
+        config WIFI_CONFIG_MODE_FORMAT_DISPLAY
+            depends on USE_SOFTAP_NET_CONFIGURING
+            bool "wifi config mode format display"
+            default n
+
+        config WIFI_CONFIG_MODE_AUTO_DELAY_RELEASE_DECODER_TIME
+            int "wifi config mode delay auto release decoder time"
+            default -1
+    endmenu
+
+    config SLEEP_MODE_IGNORE_WIFI_STATUS
+        bool "sleep mode ignore wifi status"
+        default n
+        help
+            进入休眠模式时是否忽略WiFi状态
+
+    config WIFI_WAIT_FOR_CONNECTED_TIME
+        int "wifi wait for connected time"
+        default 60
+        help
+            首次等待WiFi连接时间
+endmenu
+
+menu "ui"
+    config UI_STATUS_BAR_PAD
+        int "Status Sar Pad"
+        default 2
+        help
+            状态栏左右间距  
+endmenu
+
+config USE_AUDIO_CODEC_ENCODE_OPUS
+    select USE_CUSTOM_TASK_STACK_SIZE
+    bool "use audio codec encode opus"
+    default y
+
+config USE_AUDIO_CODEC_DECODE_OPUS
+    select USE_CUSTOM_TASK_STACK_SIZE
+    bool "use audio codec decode opus"
+    default n
+
+config USE_CUSTOM_TASK_STACK_SIZE
+    bool "use custom task stack size"
+    default n
+
+config OPUS_CODEC_TASK_STACK_SIZE
+    depends on USE_CUSTOM_TASK_STACK_SIZE
+    int "opus_codec task stack size"
+    default 2048 if ((IDF_TARGET_ESP32C2 || IDF_TARGET_ESP32C3) && (USE_AUDIO_CODEC_ENCODE_OPUS && USE_AUDIO_CODEC_DECODE_OPUS))
+    default 8960 if ((IDF_TARGET_ESP32C2 || IDF_TARGET_ESP32C3) && (USE_AUDIO_CODEC_ENCODE_OPUS))
+    default 26624 if ((IDF_TARGET_ESP32C2 || IDF_TARGET_ESP32C3))
+    default 28672
+
+config AUDIO_INPUT_TASK_STACK_SIZE
+    depends on USE_CUSTOM_TASK_STACK_SIZE
+    int "audio_input task stack size"
+    default 2048 if IDF_TARGET_ESP32C2
+    default 6144
+
+config AUDIO_OUTPUT_TASK_STACK_SIZE
+    depends on USE_CUSTOM_TASK_STACK_SIZE
+    int "audio_output task stack size"
+    default 2048 if IDF_TARGET_ESP32C2
+    default 4096
+
+config STT_SIMPLIFIED_CHINESE_TO_TRADITIONAL_CHINESE
+    bool "STT Simplified Chinese to Traditional Chinese"
+    default n
+    help
+        将语音识别结果从简体中文转换为繁体中文
+
+config START_CHAT_ON_POWER_ON
+    bool "start char after power on"
+    default n
+    help
+        在开机后立即开始对话并回复一句话
+
+config ENABLE_CAMERA_SOUND
+    bool "是否开启摄像头的拍照音效"
+    default n
+    help
+        在拍照的时候播放咔嚓音效
+
+config CONNECTION_TYPE_NERTC
+    bool "Enable NERTC Protocol (网易云信)"
+    default n
+    depends on IDF_TARGET_ESP32S3
+    help
+        使用网易云信 NERTC 传输。仅 mz73-s3-sm (esp32s3) 支持，CMake 会二次校验 CUSTOM_BOARD_TYPE。
+
+if CONNECTION_TYPE_NERTC
+
+config USE_NERTC_PTT_MODE
+    bool "Enable NERTC Push-To-Talk Mode (按键对讲)"
+    default n
+    help
+        启用按键对讲模式
+
+config USE_NERTC_SERVER_AEC
+    bool "Enable NERTC Server-Side AEC"
+    default n
+    depends on !USE_NERTC_PTT_MODE
+    help
+        启用 NERTC 服务器端 AEC（与本地 AEC 互斥）
+
+endif # CONNECTION_TYPE_NERTC
+
+menu "MZ73-S3-SM LCD Configuration"
+
+choice MZ73_LCD_RESOLUTION
+    prompt "LCD Resolution"
+    default MZ73_LCD_GC9D01_160X160
+    help
+        Select the LCD resolution for MZ73-S3-SM board
+
+    config MZ73_LCD_GC9D01_160X160
+        bool "GC9D01 160x160 (Default)"
+        help
+            160x160 round display with GC9D01 driver
+
+    config MZ73_LCD_GC9D01_240X240
+        bool "GC9D01 240x240"
+        help
+            240x240 square display with GC9D01 driver
+
+    config MZ73_LCD_ST7796_240X240
+        bool "ST7796 240x240"
+        help
+            240x240 display with ST7796 driver (圆屏，可调光)
+
+    config MZ73_LCD_ST7735P3_128X128
+        bool "ST7735P3 160x160"
+        help
+            160x160 square display with ST7735P3 driver
+
+    config MZ73_LCD_GC9D01N_160X160
+        bool "GC9D01N 160x160 (独立驱动, GZP2/AI_LX_GZP2_FP 移植)"
+        help
+            160x160 屏幕，使用独立移植的 GC9D01N 驱动 esp_lcd_gc9d01n
+            (firmware/zuowei_v2/mz95-v1.0/esp_lcd_gc9d01n.c)，而不是
+            espressif__esp_lcd_gc9d01 托管组件。
+            该初始化序列来自 GZP2 (AI_LX_GZP2_FP) 板实测可点亮的代码，
+            SPI 模式 0、40MHz、不反色。
+endchoice
+
+choice EMOJI_SET
+    prompt "Emoji Set"
+    default EMOJI_SET_240 if MZ73_LCD_GC9D01_240X240 || MZ73_LCD_ST7796_240X240
+    default EMOJI_SET_160_ZW2
+    help
+        选择编译到固件中的表情动画集。
+        不同表情集有不同的画风和基础表情数量。
+
+    config EMOJI_SET_240
+        bool "240x240 Emoji (angry/confused/happy/idle/sad)"
+        depends on MZ73_LCD_GC9D01_240X240 || MZ73_LCD_ST7796_240X240
+        help
+            240x240 分辨率表情集，5个基础表情。
+            仅 240x240 屏幕可选。
+
+    config EMOJI_SET_160_LXH
+        bool "160x160 LXH Emoji (angry/happy/neutral/sad/think)"
+        help
+            160x160 分辨率 LXH 画风表情集，5个基础表情。
+
+    config EMOJI_SET_160_ZW2
+        bool "160x160 ZW2 Emoji (happy/sad/thinking/winking)"
+        help
+            160x160 分辨率 ZW2 画风表情集，4个基础表情。
+            160x160 屏幕默认选项。
+
+    config EMOJI_SET_160_EMO2
+        bool "160x160 Emo2 Emoji (angry/listening/loving/neutral/sad/thinking)"
+        help
+            160x160 分辨率 Emo2 单眼画风表情集，6个基础表情。
+endchoice
+
+config MZ73_DUAL_LCD
+    bool "Enable Dual LCD Display (异显)"
+    default n
+    help
+        启用双屏异显功能。SPI3_HOST（原摄像头总线）将驱动第二块同型号 LCD。
+        开启后摄像头功能不可用，第二块屏复用摄像头的 SPI 引脚。
+
+choice MZ73_DUAL_LCD_MODE
+    prompt "Dual LCD Display Mode (双屏模式)"
+    default MZ73_DUAL_LCD_SAME
+    depends on MZ73_DUAL_LCD
+    help
+        选择双屏异显的内容模式。
+
+    config MZ73_DUAL_LCD_SAME
+        bool "Same emoji on both screens (同表情)"
+        help
+            两块屏显示相同表情动画。
+
+    config MZ73_DUAL_LCD_DIFF_EMOJI
+        bool "Different emoji - LXH on secondary (异表情 LXH)"
+        help
+            副屏使用 LXH 表情集，主屏使用 menuconfig 选中的表情集。
+
+    config MZ73_DUAL_LCD_LR_EMOJI
+        bool "Left/Right emoji pair (左右配对)"
+        depends on EMOJI_SET_160_ZW2
+        help
+            主屏（SPI2）显示 ZW2-Left 表情，副屏（SPI3）显示 ZW2-Right 表情。
+            两套表情出自同一画风，但有左右区分，适合双眼布局。
+            仅在选择 ZW2 表情集时可用。
+endchoice
+
+endmenu
+
+menu "Power Management (电源管理)"
+
+config POWER_MANAGEMENT_ENABLE
+    bool "Enable battery monitor (电池电压/电量监控)"
+    default y
+    help
+        打开后会按 1 秒周期采样电池电压（VBAT_DET 分压脚），
+        并按 POWER_LOG_INTERVAL_SECONDS 周期打印电量日志，
+        同时给状态栏电池图标和 MCP 设备状态提供电量。
+        硬件要求：板子有电池分压采样脚（mz95-v1.0: VBAT_DET = GPIO8 = ADC1_CH7）。
+
+config POWER_LOG_INTERVAL_SECONDS
+    int "Battery log interval (seconds)"
+    depends on POWER_MANAGEMENT_ENABLE
+    range 1 3600
+    default 10
+    help
+        电量日志打印周期，默认 10 秒一条。
+        日志格式：raw=ADC原始值 pin=引脚mV vbat=折算电池mV level=百分比 src=电源来源
+
+choice BATTERY_FULL_VOLTAGE
+    prompt "Battery full-charge voltage (电池满充电压)"
+    depends on POWER_MANAGEMENT_ENABLE
+    default BATTERY_FULL_4V35
+    help
+        用来把电压折算成百分比：整条放电曲线按满充电压等比缩放。
+        mz95-v1.0 板载充电 IC 是 LGS4056HDA-4.35（恒压 4.35V），所以默认 4.35V。
+        如果实测充满只到 4.2V（电芯是普通 4.2V 电芯），改成 4.2V。
+
+config BATTERY_FULL_4V35
+    bool "4.35V (LGS4056HDA-4.35)"
+
+config BATTERY_FULL_4V20
+    bool "4.20V (常规锂电)"
+
+endchoice
+
+config BATTERY_FULL_MV
+    int
+    default 4350 if BATTERY_FULL_4V35
+    default 4200 if BATTERY_FULL_4V20
+
+config BATTERY_LOW_VOLTAGE_SHUTDOWN
+    bool "Protect battery from over-discharge (低压保护自动关机)"
+    depends on POWER_MANAGEMENT_ENABLE
+    default y
+    help
+        电池供电时，若电压持续低于阈值（默认 3.3V 持续 10 秒）就整机断电，
+        避免锂电过放损坏。插着 DC/USB 时不判断。
+        采样值落在不可信区间（<2.0V，通常是没接电池或分压没焊）时不会关机。
+
+config BATTERY_LOW_VOLTAGE_MV
+    int "Low voltage threshold (mV)"
+    depends on BATTERY_LOW_VOLTAGE_SHUTDOWN
+    range 2800 3600
+    default 3300
+    help
+        低压保护阈值，默认 3300mV。
+
+config BATTERY_LOW_VOLTAGE_SECONDS
+    int "Low voltage duration before shutdown (seconds)"
+    depends on BATTERY_LOW_VOLTAGE_SHUTDOWN
+    range 3 120
+    default 10
+    help
+        电压连续低于阈值多少秒才真的关机，默认 10 秒（避免大音量瞬间压降误触发）。
+
+endmenu
+
+menu "G Sensor (SC7A20)"
+
+config GSENSOR_ENABLE
+    bool "Enable SC7A20 accelerometer (三轴加速度计)"
+    default y
+    help
+        mz95-v1.0 板载 SC7A20（U1），I2C 挂在 GPIO45/46。
+        打开后开机初始化并周期打印三轴加速度读数。
+
+config GSENSOR_LOG_INTERVAL_SECONDS
+    int "Accelerometer log interval (seconds)"
+    depends on GSENSOR_ENABLE
+    range 1 3600
+    default 3
+    help
+        加速度读数打印周期，默认 3 秒一条。
+        日志格式：SC7A20: X=..g Y=..g Z=..g G=..g（G 为合加速度，静止时应≈1.000g）。
+
+endmenu
+
+menu "Auto Shutdown (无操作自动关机)"
+
+config AUTO_SHUTDOWN_ENABLE
+    bool "Enable auto shutdown when idle (无操作自动关机)"
+    default n
+    help
+        在「待机」状态下（mz95-v1.0：idle / AP 配网 / 待激活），
+        若连续一段时间没有任何用户操作，自动关机以节省电池。
+        关机动作由板级实现：mz95-v1.0 拉低 MCU_SLEEP(GPIO1) 整机断电，
+        3 秒内没断电则兜底进入 deep sleep。
+        只有实现了该动作的板子开启才有意义。
+
+config AUTO_SHUTDOWN_TIMEOUT_SECONDS
+    int "Idle timeout before shutdown (seconds)"
+    depends on AUTO_SHUTDOWN_ENABLE
+    range 30 7200
+    default 300
+    help
+        无操作多久后自动关机，默认 300 秒（5 分钟）。
+
+config AUTO_SHUTDOWN_BATTERY_ONLY
+    bool "Only shut down when running on battery (插着 DC 电源时不关机)"
+    depends on AUTO_SHUTDOWN_ENABLE
+    default y
+    help
+        开启后，只要检测到 DC/USB 插入（供电检测脚为有效电平）就不自动关机，
+        避免设备当桌面常驻设备用时被关掉。需要板子提供 DC 插入检测脚。
+
+endmenu
+
+endmenu

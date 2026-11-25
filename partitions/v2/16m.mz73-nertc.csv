@@ -1,0 +1,11 @@
+# ESP-IDF Partition Table for MZ73-S3-SM + NERTC (16MB)
+# Based on nertc_demo v2/16m.csv (custom 0x20000 + blufi ota_1) + mz73 7M OTA for VPG
+# Name,   Type, SubType, Offset,  Size, Flags
+nvs,      data, nvs,     0x9000,    0x4000,
+otadata,  data, ota,     0xd000,    0x2000,
+phy_init, data, phy,     0xf000,    0x1000,
+custom,   data, spiffs,  0x10000,   0x20000,
+ota_0,    app,  ota_0,   0x30000,   0x700000,
+blufi,    app,  ota_1,   0x730000,  0x250000,
+assets,   data, spiffs,  0x980000,  0x340000,
+assets1,  data, littlefs, 0xCC0000,  0x340000,

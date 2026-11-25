@@ -1,0 +1,5 @@
+# mz95-v1.0：BLUFI/BLE 相关功能已停用（components/cjs_blufi_disabled）
+# 关闭蓝牙以减小固件体积、避免引入 blufi 依赖；
+# 配网方式改回 SoftAP（USE_BLUFI_NET_CONFIGURING 是 choice，必须显式选中另一项）
+# CONFIG_BT_ENABLED is not set
+CONFIG_USE_SOFTAP_NET_CONFIGURING=y

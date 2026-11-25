@@ -1,0 +1,40 @@
+# ── 构建产物 / 本地环境 ───────────────────────────────────────────────
+tmp/
+managed_components/
+build/
+/build-wakeword-fix/
+/local_config/config.json
+/sdkconfig.no_bt.bak
+.vscode/
+.devcontainer/
+releases/
+.env
+.cache
+.DS_Store
+__pycache__/
+*.pyc
+A_FlashTool/
+
+# ── 本地编译 / 调试日志（不入库）─────────────────────────────────────
+build_*.log
+build_*.txt
+log*.txt
+merge_log.txt
+boot_vpg_preview.png
+
+# ── sdkconfig 说明 ───────────────────────────────────────────────────
+# 本项目 **有意把 sdkconfig 纳入版本控制**：板级外设、分区表、LVGL、BluFi 等
+# 关键开关都在里面，随仓库走才能保证「拉下来就能编译出同一份固件」。
+# 所以这里不再忽略 sdkconfig —— 请勿把它删出索引（不要 git rm --cached sdkconfig）。
+# 板级默认值同步维护在 firmware/<vendor>/<board>/sdkconfig.defaults.board。
+sdkconfig.old
+
+# ── 构建脚本生成的中间头文件 ─────────────────────────────────────────
+main/assets/lang_config.h
+main/mmap_generate_emoji.h
+mmap_generate_*.h
+
+# ── 二进制产物 ───────────────────────────────────────────────────────
+*.bin
+!third_party/blufi_app/bin/blufi_app.bin
+dependencies.lock

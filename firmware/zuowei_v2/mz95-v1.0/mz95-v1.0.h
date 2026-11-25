@@ -1,0 +1,139 @@
+#pragma once
+
+#include "application.h"
+#include "assets/lang_config.h"
+#include "audio/codecs/vb6824_audio_codec.h"
+#include "button.h"
+#include "config.h"
+#include "display.h"
+#include "driver/gpio.h"
+#include "driver/spi_common.h"
+
+#include <driver/i2c_master.h>
+#include <driver/spi_common.h>
+#include <esp_lcd_panel_vendor.h>
+#include <esp_log.h>
+#include <ssid_manager.h>
+#include <wifi_configuration_ap.h>
+#include <wifi_station.h>
+#include "../../_common_v2/mcp/mcp_alarm.hpp"
+#include "auto_shutdown_timer.h"
+#include "esp_timer.h"
+#include "esp_wifi.h"
+#include "freertos/idf_additions.h"
+#include "freertos/projdefs.h"
+#include "freertos/queue.h"
+#include "hal/gpio_types.h"
+#include "led/single_led.h"
+#include "mcp_aec_controller.hpp"
+#include "mcp_ota_checker.hpp"
+#include "mz95_power_manager.h"
+#include "sc7a20.h"
+#include "settings.h"
+#include "soc/gpio_num.h"
+#include "wifi_board.h"
+#include "dual_network_board.h"
+
+#include <atomic>
+#include <string_view>
+
+class ChatSessionManager;
+class BoardMcp;
+
+class Mz95V1Board : public DualNetworkBoard {
+public:
+  bool should_resume_bl_play_ = false;
+  bool should_resume_bl_play_from_alarm_ = false;
+
+private:
+  ChatSessionManager* chat_session_manager_ = nullptr;
+  BoardMcp* board_mcp_ = nullptr;
+  Button *boot_button_ = nullptr;
+  // BOOT 键与整机电源键是同一个键：开机时按键往往仍被按住，这一次"按下"
+  // 不是用户操作。置 true 后吞掉该次按键的所有事件（长按/连按），
+  // 直到检测到下一次真正的按下（PRESS_DOWN）才恢复，否则开机长按会立刻关机。
+  bool boot_button_swallow_press_ = false;
+  VbAduioCodec *audio_codec_ = nullptr;
+  esp_timer_handle_t toast_timer_ = nullptr;
+  Display *display_ = nullptr;
+  Backlight *backlight_ = nullptr;
+
+  Settings *settings_7014_ = nullptr;
+  std::string music_name = "";
+  std::string music_lyric = "";
+  uint32_t play_time = 0;
+  uint32_t play_duration = 0;
+  lv_obj_t *toast_cont = NULL;
+  lv_obj_t *toast_label = NULL;
+  bool is_alarm_ringing_ = false;
+
+  // 无操作自动关机：idle / AP 配网 / 待激活 状态下无操作超时后整机断电。
+  // 用静态指针是为了让无捕获的触摸回调也能调用 NotifyUserActivity()。
+  static AutoShutdownTimer *auto_shutdown_timer_;
+
+  // ---- 外部器件（I2C / ADC）----
+  // G sensor：SC7A20（驱动 sc7a20.h / sc7a20.cc，同厂已跑通那套的一比一复刻）
+  i2c_master_bus_handle_t i2c_bus_ = nullptr;
+  Sc7a20 *sc7a20_ = nullptr;
+  esp_timer_handle_t sc7a20_timer_ = nullptr;
+  Mz95PowerManager *power_manager_ = nullptr;  // 电池电压 / 外部电源 / 低压保护
+
+#if defined(CONFIG_USE_DEVICE_AEC)
+  void ToggleRealtimeChatMode();
+#endif
+
+  void ForceIdle();
+  void InitializeButtons();
+  void InitializeSpi();
+  void InitializeLcdDisplay();
+  void InitializeBacklight();
+  void InitializeMotors();
+  void InitializeGSensor();
+  void LogGSensor();
+  void InitializePowerManager();
+  void InitializeAutoShutdown();
+  bool IsDcInPowered();
+  const char *AutoShutdownBlockReason();
+  // 播放关机提示音并等待完成，随后执行实际断电。
+  // sound 允许低电量时用 low_battery.ogg 代替默认关机音；sound_wait_ms 为
+  // 等待该提示音播完的最长时间（低电量语音通常比关机音长）。
+  void PowerOff(bool automatic = false,
+                const std::string_view &sound = Lang::Sounds::OGG_SHUTDOWN,
+                int sound_wait_ms = 2000);
+  // 执行 MCU_SLEEP 拉低和 deep sleep 兜底，避免重复进入关机流程。
+  void CutPower();
+  std::atomic<bool> power_off_started_{false};
+  std::atomic<bool> automatic_power_off_{false};
+  int power_off_sound_wait_ms_ = 2000;
+
+  // 低电量（<=10%）保护：先显示插充电线时的电池动画 + 语音播报，再走正常关机流程。
+  static constexpr int kLowBatteryPercent = 10;
+  static constexpr int kLowBatteryConfirmSeconds = 3;
+  static constexpr int kLowBatterySoundWaitMs = 2500;
+  void RequestLowBatteryShutdown(bool at_boot);
+  void RunLowBatteryShutdown();
+  int low_battery_ticks_ = 0;
+  std::atomic<bool> low_battery_shutdown_started_{false};
+  std::atomic<bool> low_battery_at_boot_{false};
+  std::atomic<bool> audio_service_ready_{false};
+
+public:
+  Mz95V1Board();
+  ~Mz95V1Board() override;
+
+  // 用户有操作（按键/触摸/唤醒词/配网页面请求）→ 重新计时，避免被自动关机
+  static void NotifyUserActivity();
+
+  void ToastOpen(uint32_t timeout_ms, const char *text);
+  void ToastOpen(uint32_t timeout_ms, const char *text, lv_color_t text_color);
+  void ToastForceClose();
+
+  virtual AudioCodec *GetAudioCodec() override;
+  virtual Display *GetDisplay() override;
+  virtual Backlight *GetBacklight() override;
+  virtual void OnStateChanged() override;
+  // 音频服务就绪后的开机自检：低电量时先告警再关机，并阻止后续联网。
+  virtual bool OnAudioServiceReady() override;
+  // 把电池电量/充电状态提供给状态栏图标和 MCP 设备状态
+  virtual bool GetBatteryLevel(int &level, bool &charging, bool &discharging) override;
+};
