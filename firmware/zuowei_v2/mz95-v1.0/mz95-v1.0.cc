@@ -807,28 +807,28 @@ Backlight *Mz95V1Board::GetBacklight() { return backlight_; }
 void Mz95V1Board::OnStateChanged() {
   auto state = Application::GetInstance().GetDeviceState();
 
+  auto* display = static_cast<PmBoardDisplay*>(display_);
+  if (state == kDeviceStateWifiConfiguring) {
+    display->ShowWifiConfigUuidQr(GetUuid());
+  } else {
+    display->HideWifiConfigUuidQr();
+  }
+
   if (state == kDeviceStateIdle) {
-    ((PmBoardDisplay *)display_)->StartIdleTimer();
+    display->StartIdleTimer();
     bool network_ready = WifiStation::GetInstance().IsConnected();
     if (GetNetworkType() == NetworkType::ML307) {
       auto* modem = static_cast<AtModem*>(GetNetwork());
       network_ready = modem != nullptr && modem->network_ready();
     }
     if (network_ready) {
-      ((PmBoardDisplay *)display_)->RequestStartupUuidQr(GetUuid());
+      display->RequestStartupUuidQr(GetUuid());
     }
   } else {
-    ((PmBoardDisplay *)display_)->StopIdleTimer();
+    display->StopIdleTimer();
   }
 
-  ((PmBoardDisplay *)display_)->PostDeviceState((int)state);
-
-  if (state == kDeviceStateWifiConfiguring) {
-    auto &wifi_ap = WifiConfigurationAp::GetInstance();
-    char ssid[64];
-    snprintf(ssid, sizeof(ssid), "%s", wifi_ap.GetSsid().c_str());
-    ((PmBoardDisplay *)display_)->ShowWifiConfig(ssid);
-  }
+  display->PostDeviceState((int)state);
 }
 
 void Mz95V1Board::ToastOpen(uint32_t timeout_ms, const char *text) {

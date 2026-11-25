@@ -199,6 +199,7 @@ public:
         {
             DisplayLockGuard lock(this);
             if (uuid_overlay_) lv_obj_delete(uuid_overlay_);
+            if (wifi_config_uuid_overlay_) lv_obj_delete(wifi_config_uuid_overlay_);
             if (charging_timer_) lv_timer_delete(charging_timer_);
             if (charging_overlay_) lv_obj_delete(charging_overlay_);
             if (warning_banner_) lv_obj_delete(warning_banner_);
@@ -222,17 +223,18 @@ public:
         TryShowStartupUuidQr();
     }
 
-    void ShowWifiConfig(const char *ssid) {
-        char ssid_buf[64];
-        snprintf(ssid_buf, sizeof(ssid_buf), "%s", ssid);
+    void ShowWifiConfigUuidQr(const std::string& uuid) {
         DisplayLockGuard lock(this);
-        if (!pm_) return;
-        StopIdleTimer();
-        pm_push(pm_, app_page(APP_PAGE_WIFI_CONFIG));
-        if (ssid) {
-            app_wifi_config_event_t evt;
-            snprintf(evt.ssid, sizeof(evt.ssid), "%s", ssid_buf);
-            pm_send_event(pm_, APP_EVT_WIFI_CONFIG_SSID, &evt, sizeof(evt));
+        if (wifi_config_uuid_overlay_) return;
+        wifi_config_uuid_overlay_ = CreateUuidQrOverlay(uuid);
+        if (boot_overlay_) lv_obj_move_foreground(boot_overlay_);
+    }
+
+    void HideWifiConfigUuidQr() {
+        DisplayLockGuard lock(this);
+        if (wifi_config_uuid_overlay_) {
+            lv_obj_delete(wifi_config_uuid_overlay_);
+            wifi_config_uuid_overlay_ = nullptr;
         }
     }
 
@@ -526,6 +528,7 @@ private:
     std::string startup_uuid_;
     bool uuid_shown_ = false;
     lv_obj_t* uuid_overlay_ = nullptr;
+    lv_obj_t* wifi_config_uuid_overlay_ = nullptr;
     esp_timer_handle_t uuid_timer_ = nullptr;
 
     static void UuidTimerCallback(void* arg) {
@@ -537,11 +540,37 @@ private:
         }
     }
 
+    // Called with the display lock held.
+    lv_obj_t* CreateUuidQrOverlay(const std::string& uuid) {
+        if (uuid.empty() || !display_) return nullptr;
+        auto* top = lv_display_get_layer_top(display_);
+        if (!top) return nullptr;
+        auto* overlay = lv_obj_create(top);
+        lv_obj_set_size(overlay, width_, height_);
+        lv_obj_center(overlay);
+        lv_obj_remove_flag(overlay, LV_OBJ_FLAG_SCROLLABLE);
+        lv_obj_set_style_bg_color(overlay, lv_color_black(), 0);
+        lv_obj_set_style_bg_opa(overlay, LV_OPA_COVER, 0);
+        lv_obj_set_style_border_width(overlay, 0, 0);
+        lv_obj_set_style_radius(overlay, 0, 0);
+        lv_obj_set_style_pad_all(overlay, 0, 0);
+        auto* qr = lv_qrcode_create(overlay);
+        lv_qrcode_set_size(qr, 92);
+        lv_qrcode_set_dark_color(qr, lv_color_black());
+        lv_qrcode_set_light_color(qr, lv_color_white());
+        lv_obj_set_style_border_width(qr, 4, 0);
+        lv_obj_set_style_border_color(qr, lv_color_white(), 0);
+        lv_obj_center(qr);
+        if (lv_qrcode_update(qr, uuid.data(), uuid.size()) != LV_RESULT_OK) {
+            lv_obj_delete(overlay);
+            return nullptr;
+        }
+        return overlay;
+    }
+
     // Called with display lock held, after both network startup and boot animation.
     void TryShowStartupUuidQr() {
-        if (uuid_shown_ || startup_uuid_.empty() || boot_overlay_) return;
-        auto* top = lv_display_get_layer_top(display_);
-        if (!top) return;
+        if (uuid_shown_ || startup_uuid_.empty() || boot_overlay_ || wifi_config_uuid_overlay_) return;
         if (!uuid_timer_) {
             esp_timer_create_args_t args = {};
             args.callback = UuidTimerCallback;
@@ -549,25 +578,10 @@ private:
             args.name = "startup_uuid_qr";
             if (esp_timer_create(&args, &uuid_timer_) != ESP_OK) return;
         }
-        uuid_overlay_ = lv_obj_create(top);
-        lv_obj_set_size(uuid_overlay_, width_, height_);
-        lv_obj_center(uuid_overlay_);
-        lv_obj_remove_flag(uuid_overlay_, LV_OBJ_FLAG_SCROLLABLE);
-        lv_obj_set_style_bg_color(uuid_overlay_, lv_color_black(), 0);
-        lv_obj_set_style_bg_opa(uuid_overlay_, LV_OPA_COVER, 0);
-        lv_obj_set_style_border_width(uuid_overlay_, 0, 0);
-        lv_obj_set_style_radius(uuid_overlay_, 0, 0);
-        lv_obj_set_style_pad_all(uuid_overlay_, 0, 0);
-        auto* qr = lv_qrcode_create(uuid_overlay_);
-        lv_qrcode_set_size(qr, 92);
-        lv_qrcode_set_dark_color(qr, lv_color_black());
-        lv_qrcode_set_light_color(qr, lv_color_white());
-        lv_obj_set_style_border_width(qr, 4, 0);
-        lv_obj_set_style_border_color(qr, lv_color_white(), 0);
-        lv_obj_center(qr);
-        if (lv_qrcode_update(qr, startup_uuid_.data(), startup_uuid_.size()) != LV_RESULT_OK ||
+        uuid_overlay_ = CreateUuidQrOverlay(startup_uuid_);
+        if (!uuid_overlay_ ||
             esp_timer_start_once(uuid_timer_, 15 * 1000 * 1000ULL) != ESP_OK) {
-            lv_obj_delete(uuid_overlay_);
+            if (uuid_overlay_) lv_obj_delete(uuid_overlay_);
             uuid_overlay_ = nullptr;
             ESP_LOGW(TAG, "Failed to show startup UUID QR");
             return;
