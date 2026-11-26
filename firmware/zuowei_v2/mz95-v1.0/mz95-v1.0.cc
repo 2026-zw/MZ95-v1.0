@@ -26,6 +26,18 @@
 #include "chat_session/chat_session_manager.h"
 #include "mcp/board_mcp.h"
 
+namespace {
+
+// 低电量自动关机的持久化标记（NVS）。独立命名空间，避免和 battery 满电标定混在一起。
+constexpr const char *kPowerNvsNamespace = "power";
+constexpr const char *kLowBatteryOffKey = "lb_off";
+// 开机等待用户按电源键的窗口：电源键与 BOOT 键是同一个键（GPIO0，低有效），
+// 手动开机时按键通常还按着，这里再多等一会儿，避免短按松手太快被误判成“充电线自动上电”。
+constexpr int kManualPowerOnWindowMs = 2500;
+constexpr int kPowerKeyPollMs = 20;
+
+}  // namespace
+
 DECLARE_BOARD(Mz95V1Board);
 
 // Mz95V1Board implementation
@@ -170,6 +182,17 @@ void Mz95V1Board::CutPower() {
   }
   ESP_LOGW(TAG, "Power off: driving MCU_SLEEP(GPIO%d) low", MCU_SLEEP_GPIO);
   gpio_set_level(MCU_SLEEP_GPIO, 0);
+  
+  ESP_LOGW(TAG, "Power off: shutdown fail by MCU_SLEEP low, retry by (GPIO%d) ", BOOT_BUTTON_GPIO);
+  // 硬件问题实测睡眠引脚拉低不会完全断电，拉低BOOT键（GPIO0）才会断电
+  gpio_config_t gpio_conf = {0};
+  gpio_conf.intr_type = GPIO_INTR_DISABLE;
+  gpio_conf.mode = GPIO_MODE_OUTPUT;
+  gpio_conf.pin_bit_mask = (1ULL << BOOT_BUTTON_GPIO);
+  gpio_conf.pull_down_en = GPIO_PULLDOWN_DISABLE;
+  gpio_conf.pull_up_en = GPIO_PULLUP_ENABLE;
+  gpio_config(&gpio_conf);
+  gpio_set_level(BOOT_BUTTON_GPIO, 0);
 
   // 若电源 MCU 未切断供电，保持关机请求并进入深睡。
   xTaskCreate(
@@ -461,7 +484,97 @@ void Mz95V1Board::RunLowBatteryShutdown() {
 
   ESP_LOGW(TAG, "Low battery%s, playing low battery prompt then powering off",
            at_boot ? " at boot" : "");
-  PowerOff(false, Lang::Sounds::OGG_LOW_BATTERY, kLowBatterySoundWaitMs);
+
+  // 记下「这次是低电量自动关机」：之后电源 MCU 会因为插充电线自己给整机上电，
+  // 开机时靠这个标志把这种非用户触发的上电压回去（见 HandleLowBatteryPowerOnGuard）。
+  {
+    Settings settings(kPowerNvsNamespace, true);
+    settings.SetInt(kLowBatteryOffKey, 1);
+  }
+
+  PowerOff(false, Lang::Sounds::OGG_LOW_BATTERY_SHUTDOWN, kLowBatterySoundWaitMs);
+}
+
+// ------------------- 低电量关机后「插充电线不自动开机」 -------------------
+//
+// 电源 MCU(CA51M550S1A) 在插入 DC/USB 时会自行给整机上电，ESP32 侧改不了它，
+// 所以只能在上电后判断「这次是不是用户按电源键开的机」：
+//   · 上次关机标志为 0        → 正常开机；
+//   · 标志为 1 且检测到按键    → 用户手动开机，清标志后正常开机；
+//   · 标志为 1 且没有按键      → 充电线自动上电，立刻断电并保持关机状态。
+// 标志在低电量关机写 NVS（Namespace "power"，Key "lb_off"），手动开机时清除。
+void Mz95V1Board::HandleLowBatteryPowerOnGuard() {
+  bool low_battery_off = false;
+  {
+    Settings settings(kPowerNvsNamespace, false);
+    low_battery_off = settings.GetInt(kLowBatteryOffKey, 0) != 0;
+  }
+  if (!low_battery_off) {
+    return;
+  }
+
+  ESP_LOGW(TAG, "Last power-off was low battery: wait %d ms for power key",
+           kManualPowerOnWindowMs);
+  if (!WaitForPowerKeyPress(kManualPowerOnWindowMs)) {
+    ESP_LOGW(TAG, "No power key detected: powered by charger, stay off");
+    StayOffUntilPowerKey();  // MCU 正常断电时不再返回
+    return;
+  }
+
+  Settings settings(kPowerNvsNamespace, true);
+  settings.SetInt(kLowBatteryOffKey, 0);
+  ESP_LOGI(TAG, "Manual power-on confirmed, low-battery lock cleared");
+}
+
+bool Mz95V1Board::WaitForPowerKeyPress(int timeout_ms) {
+  if (BOOT_BUTTON_GPIO == GPIO_NUM_NC) {
+    return true;  // 没有电源键就别拦，避免机器开不了机
+  }
+  if (gpio_get_level(BOOT_BUTTON_GPIO) == 0) {
+    return true;  // 开机瞬间按键还按着
+  }
+  const TickType_t deadline = xTaskGetTickCount() + pdMS_TO_TICKS(timeout_ms);
+  while (xTaskGetTickCount() < deadline) {
+    if (gpio_get_level(BOOT_BUTTON_GPIO) == 0) {
+      return true;
+    }
+    vTaskDelay(pdMS_TO_TICKS(kPowerKeyPollMs));
+  }
+  return false;
+}
+
+void Mz95V1Board::StayOffUntilPowerKey() {
+  // 与 CutPower 同样的断电方式：MCU_SLEEP 拉低 = 整机断电。
+  // 之后轮询电源键：MCU 真的切断供电时这里会跟着掉电；万一 MCU 没断电，
+  // 用户按电源键也能继续正常开机，不会把机器锁死。
+  gpio_set_level(MCU_SLEEP_GPIO, 0);
+  
+  ESP_LOGW(TAG, "Power off: shutdown fail by MCU_SLEEP low, retry by (GPIO%d) ", BOOT_BUTTON_GPIO);
+  // 硬件问题实测睡眠引脚拉低不会完全断电，拉低BOOT键（GPIO0）才会断电
+  gpio_config_t gpio_conf = {0};
+  gpio_conf.intr_type = GPIO_INTR_DISABLE;
+  gpio_conf.mode = GPIO_MODE_OUTPUT;
+  gpio_conf.pin_bit_mask = (1ULL << BOOT_BUTTON_GPIO);
+  gpio_conf.pull_down_en = GPIO_PULLDOWN_DISABLE;
+  gpio_conf.pull_up_en = GPIO_PULLUP_ENABLE;
+  gpio_config(&gpio_conf);
+  gpio_set_level(BOOT_BUTTON_GPIO, 0);
+
+  int waited_ms = 0;
+  while (true) {
+    vTaskDelay(pdMS_TO_TICKS(kPowerKeyPollMs));
+    waited_ms += kPowerKeyPollMs;
+    if (BOOT_BUTTON_GPIO != GPIO_NUM_NC && gpio_get_level(BOOT_BUTTON_GPIO) == 0) {
+      ESP_LOGW(TAG, "Power key pressed while staying off: resume boot");
+      gpio_set_level(MCU_SLEEP_GPIO, 1);
+      Settings settings(kPowerNvsNamespace, true);
+      settings.SetInt(kLowBatteryOffKey, 0);
+      return;
+    }
+    if (waited_ms % 5000 == 0) {
+      ESP_LOGW(TAG, "Staying off, waiting for power key (%d s)", waited_ms / 1000);
+    }
+  }
 }
 
 
@@ -655,6 +768,10 @@ Mz95V1Board::Mz95V1Board()
   gpio_deep_sleep_hold_dis();
   gpio_hold_dis(MCU_SLEEP_GPIO);
   ESP_LOGI(TAG, "Boot reset reason=%d", static_cast<int>(esp_reset_reason()));
+
+  // 低电量自动关机后的充电线自动上电要拦掉：必须在初始化显示/音频之前判断，
+  // 这样「不自动开机」时用户看不到开机动画、也听不到开机提示音。
+  HandleLowBatteryPowerOnGuard();
 
   audio_codec_ = new VbAduioCodec(CODEC_TX_GPIO, CODEC_RX_GPIO);
 

@@ -106,16 +106,26 @@ private:
   std::atomic<bool> automatic_power_off_{false};
   int power_off_sound_wait_ms_ = 2000;
 
-  // 低电量（<=10%）保护：先显示插充电线时的电池动画 + 语音播报，再走正常关机流程。
+  // 低电量（<=10%）保护：先显示分格电量 + 播报关机提示音，再走正常关机流程。
   static constexpr int kLowBatteryPercent = 10;
   static constexpr int kLowBatteryConfirmSeconds = 3;
-  static constexpr int kLowBatterySoundWaitMs = 2500;
+  // low_battery_shutdown.ogg 约 2.3 s，留足余量等它播完再断电。
+  static constexpr int kLowBatterySoundWaitMs = 4000;
   void RequestLowBatteryShutdown(bool at_boot);
   void RunLowBatteryShutdown();
   int low_battery_ticks_ = 0;
   std::atomic<bool> low_battery_shutdown_started_{false};
   std::atomic<bool> low_battery_at_boot_{false};
   std::atomic<bool> audio_service_ready_{false};
+
+  // ---- 低电量关机后「插充电线不自动开机」----
+  // 电源 MCU(CA51M550S1A) 在插入 DC/USB 时会自己给整机上电，固件无法改 MCU，
+  // 所以在 NVS 里记一个「上次是低电量自动关机」的标志：
+  // 下次开机如果没检测到用户按电源键(BOOT/GPIO0)，说明是充电线自动上电的，
+  // 立刻断电并保持关机，直到用户手动按电源键。
+  void HandleLowBatteryPowerOnGuard();
+  bool WaitForPowerKeyPress(int timeout_ms);
+  void StayOffUntilPowerKey();
 
 public:
   Mz95V1Board();

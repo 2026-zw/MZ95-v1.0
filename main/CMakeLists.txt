@@ -221,6 +221,20 @@ if(NOT CONFIG_ASSETS_FIX_PATH STREQUAL "")
     list(APPEND INCLUDE_DIRS ${CONFIG_ASSETS_FIX_PATH}/..)
 endif()
 
+# 低电量关机提示音（MZ95 专用）。file(GLOB) 只在 configure 时展开，
+# 新增素材不会自动进列表，所以这里显式加入，保证被 embed 且能触发
+# lang_config.h 重新生成（gen_lang*.py 按目录扫描，会生成 OGG_LOW_BATTERY_SHUTDOWN）。
+# 注意：重新 configure 后 GLOB 自己也会包含该文件，必须去重，否则会重复 embed
+# 同一份 .o，链接时报 _binary_low_battery_shutdown_ogg_start 重复定义。
+set(LOW_BATTERY_SHUTDOWN_SOUND
+    "${CMAKE_CURRENT_SOURCE_DIR}/${CONFIG_ASSETS_PATH}/common/low_battery_shutdown.ogg")
+if(EXISTS "${LOW_BATTERY_SHUTDOWN_SOUND}")
+    list(APPEND COMMON_SOUNDS "${LOW_BATTERY_SHUTDOWN_SOUND}")
+    list(REMOVE_DUPLICATES COMMON_SOUNDS)
+else()
+    message(WARNING "low_battery_shutdown.ogg not found: ${LOW_BATTERY_SHUTDOWN_SOUND}")
+endif()
+
 if(CONFIG_USE_AUDIO_CODEC_ENCODE_OPUS OR CONFIG_USE_AUDIO_CODEC_DECODE_OPUS OR CONFIG_BOARD_TYPE_DOIT_AI_02_KIT_LCD)
     # list(APPEND SOURCES "audio/codecs/vb6824_audio_codec.cc")
     list(REMOVE_ITEM SOURCES "audio/codecs/box_audio_codec.cc"

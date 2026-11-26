@@ -85,7 +85,8 @@
 为避免把充电异常误判成满电，平台电压至少要在当前满充电压以下 400mV 以内，
 且不低于 3800mV；低于这个范围只记录日志并重新开始 5 分钟窗口。
 
-电量插值结果强制限制在 **1% ~ 100%**，即使电压低于曲线最低锚点也显示 1%，不再出现 0%。
+电量插值结果强制限制在 **1% ~ 100%**，即使电压低于曲线最低锚点也是 1%，不再出现 0%。
+这个百分比只用于内部阈值判断与日志/设备状态问答，**界面不再显示数字**，只显示 1~5 格分格电量（见 2.5）。
 
 ### 2.3 低压保护（过放保护）
 
@@ -131,16 +132,38 @@ I Mz95Power: power source at boot: battery (GPIO16 level=0)
 | 使用方 | 接口 | 效果 |
 |---|---|---|
 | 无操作自动关机（`AutoShutdownTimer`） | `IsDcInPowered()` → `PowerManager::IsExternalPower()` | 「只在电池供电时关机」的判据统一到一处，实时读电平不缓存 |
-| 状态栏电池图标 / 低电提示音 | `Mz95V1Board::GetBatteryLevel()` / `OnBatterySample()` | 有有效采样才返回 true；`charging` = 插着 DC/USB。电池供电且电量 ≤10% 持续 3 秒：先显示插充电线时的电池动画 + 播 `low_battery.ogg`，再走正常 `PowerOff()` |
-| 开机低电量 | `Mz95V1Board::OnAudioServiceReady()` | 音频服务就绪后检查电量；≤10% 时显示插充电线时的电池动画 + 播 `low_battery.ogg`，随后自动关机，不再联网 |
-| MCP 设备状态 `battery.level/charging` | 同上（`WifiBoard::GetDeviceStatusJson` 走 `Board::GetInstance()`） | 小智问「电量多少」能答上来 |
+| 电量界面 | `PmBoardDisplay::PostBatteryStatus()` | **不再显示精确百分比**，改为 5 格分格电量：1~20%→1 格、21~40%→2 格、41~60%→3 格、61~80%→4 格、81~100%→5 格（向上取整，`PercentToBarLevel()`）。电池图标本身用 LVGL 图元画（外框 `charging_body_` + 正极 `charging_tip_` ），格数直接填在外框内部（`charging_bars_[5]`），**不依赖图片素材**，几何尺寸集中在 `kBat*` 常量 |
+| 低电提示音 | `OnBatterySample()` | 电池供电且电量 ≤10% 持续 3 秒：先显示分格电量，再播 `low_battery_shutdown.ogg`，播完才断电 |
+| 开机低电量 | `Mz95V1Board::OnAudioServiceReady()` | 音频服务就绪后检查电量；≤10% 时显示分格电量 + 播 `low_battery_shutdown.ogg`，随后自动关机，不再联网 |
+| MCP 设备状态 `battery.level/charging` | `Board::GetBatteryLevel()`（`WifiBoard::GetDeviceStatusJson` 走 `Board::GetInstance()`） | 仍上报 1~100 的百分比（只用于问答/日志，不参与界面显示） |
 | 低压保护 | `OnLowVoltageShutdown()` | 也先走低电量告警 + 语音流程，避免直接黑屏断电 |
+
+### 2.5.1 低电量关机后「插充电线不自动开机」
+
+电源 MCU（CA51M550S1A）在插入 DC/USB 时会自己给整机上电，ESP32 侧改不了 MCU 的行为，
+所以改成「上电后判断这次是不是用户按的电源键」：
+
+```
+低电量关机前：NVS 写入 power/lb_off = 1
+下次上电（板级构造函数最前面、初始化显示和音频之前）：
+  lb_off == 0                      → 正常开机
+  lb_off == 1 且 2.5s 内检测到按键  → 手动开机：清 lb_off，正常开机
+  lb_off == 1 且没有按键            → 充电线自动上电：MCU_SLEEP(GPIO1) 拉低保持关机
+                                       （MCU 没断电时会继续轮询电源键，按下即恢复开机）
+```
+
+* 电源键与 BOOT 键是同一个键（GPIO0，低有效），手动开机时按键通常还按着，
+  2.5 s 窗口是为了兜住「短按后马上松手」的情况。
+* 只有低电量关机（含低压保护）会置位；无操作自动关机、长按关机不受影响。
+* 该判断在显示/音频初始化之前，所以「不自动开机」时不会闪现开机动画或播开机音。
+* 调试/烧录时如果设备一直停在「保持关机」，开机瞬间按住电源键（或先手动开机一次）即可，
+  标志会在手动开机时清掉；`idf.py erase-flash` 也会清掉。
 
 ### 2.6 待办 / 可继续做的
 
 1. **充电中/充满的区分**：目前只有「插着 DC/USB」这一个信息，无法区分「正在充」和「已充满」。
    要区分需要从电源 MCU(CA51M550S1A) 拿 CDOK/CHRG，属于硬件改动。
-2. **充电时电量百分比会偏高**（充电电压抬升），所以插着 DC 时百分比仅供参考。
+2. **充电时电量会偏高**（充电电压抬升），所以分格电量在插着 DC 时仅供参考。
 3. 采样点建议实测标定一次：拿万用表量电芯正负极，和日志里的 `vbat` 对比，
    差得多就微调 `CONFIG_BATTERY_FULL_MV` 或 `config.h` 里的分压电阻值。
 

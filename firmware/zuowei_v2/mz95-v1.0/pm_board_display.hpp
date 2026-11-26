@@ -284,6 +284,28 @@ public:
         pm_send_event(pm_, APP_EVT_DEVICE_STATE, &evt, sizeof(evt));
     }
 
+    // 模糊电量：1%~100% 映射为 1~5 格（每 20% 一格，向上取整）。
+    //   1~20%  -> 1 格     21~40% -> 2 格    41~60% -> 3 格
+    //   61~80% -> 4 格     81~100% -> 5 格   0/无效 -> 0 格（全部空心）
+    // 电压估算出来的百分比本身不准（尤其是充电时电压被抬高），
+    // 所以界面上不再显示精确百分比，只显示分格电量。
+    static int PercentToBarLevel(int percent) {
+        if (percent <= 0) {
+            return 0;
+        }
+        if (percent > 100) {
+            percent = 100;
+        }
+        int level = (percent * 5 + 99) / 100;  // ceil(percent / 20)
+        if (level < 1) {
+            level = 1;
+        }
+        if (level > 5) {
+            level = 5;
+        }
+        return level;
+    }
+
     // 开机动画期间延后充电提示，避免顶层遮挡动画。
     // force=true：低电量关机前强制借用这个电池动画，即使开机动画还在播放。
     void PostBatteryStatus(int percent, bool charging, bool force = false) {
@@ -296,7 +318,7 @@ public:
             }
             pending_charging_percent_ = -1;
             if (charging_overlay_) {
-                lv_anim_delete(charging_icon_, nullptr);
+                lv_anim_delete(charging_battery_, nullptr);
                 lv_obj_add_flag(charging_overlay_, LV_OBJ_FLAG_HIDDEN);
                 lv_timer_pause(charging_timer_);
             }
@@ -319,44 +341,87 @@ public:
             lv_obj_set_style_radius(charging_overlay_, 0, 0);
             lv_obj_remove_flag(charging_overlay_, LV_OBJ_FLAG_SCROLLABLE);
 
-            charging_icon_ = lv_label_create(charging_overlay_);
-            lv_obj_set_style_text_font(charging_icon_, APP_FONT_ICON, 0);
-            lv_obj_align(charging_icon_, LV_ALIGN_CENTER, 0, -18);
+            // 用 LVGL 基础图元直接画一个电池：空心圆角矩形当电池身、小方块当正极，
+            // 电量格填在电池身内部（1~5 格），不再额外摆一排独立方块。
+            // 全部是矢量图元，不需要图片素材，尺寸只改下面的 kBat* 常量。
+            charging_battery_ = lv_obj_create(charging_overlay_);
+            lv_obj_set_size(charging_battery_, kBatBodyW + kBatTipW, kBatBodyH);
+            lv_obj_align(charging_battery_, LV_ALIGN_CENTER, 0, 0);
+            lv_obj_set_style_bg_opa(charging_battery_, LV_OPA_TRANSP, 0);
+            lv_obj_set_style_border_width(charging_battery_, 0, 0);
+            lv_obj_set_style_pad_all(charging_battery_, 0, 0);
+            lv_obj_remove_flag(charging_battery_, LV_OBJ_FLAG_SCROLLABLE);
+            lv_obj_remove_flag(charging_battery_, LV_OBJ_FLAG_CLICKABLE);
 
-            charging_percent_ = lv_label_create(charging_overlay_);
-            lv_obj_set_style_text_font(charging_percent_, APP_FONT_PUHUI_20, 0);
-            lv_obj_set_style_text_color(charging_percent_, lv_color_hex(0xA66B00), 0);
-            lv_obj_align(charging_percent_, LV_ALIGN_CENTER, 0, 24);
+            // 电池身：只有描边，内部透明，用来当“格子”的容器。
+            charging_body_ = lv_obj_create(charging_battery_);
+            lv_obj_set_size(charging_body_, kBatBodyW, kBatBodyH);
+            lv_obj_set_pos(charging_body_, 0, 0);
+            lv_obj_set_style_radius(charging_body_, 10, 0);
+            lv_obj_set_style_bg_opa(charging_body_, LV_OPA_TRANSP, 0);
+            lv_obj_set_style_border_width(charging_body_, kBatBorder, 0);
+            lv_obj_set_style_pad_all(charging_body_, 0, 0);
+            lv_obj_remove_flag(charging_body_, LV_OBJ_FLAG_SCROLLABLE);
+            lv_obj_remove_flag(charging_body_, LV_OBJ_FLAG_CLICKABLE);
+
+            // 正极凸头，贴在电池身右侧中部。
+            charging_tip_ = lv_obj_create(charging_battery_);
+            lv_obj_set_size(charging_tip_, kBatTipW, kBatTipH);
+            lv_obj_set_pos(charging_tip_, kBatBodyW, (kBatBodyH - kBatTipH) / 2);
+            lv_obj_set_style_radius(charging_tip_, 3, 0);
+            lv_obj_set_style_border_width(charging_tip_, 0, 0);
+            lv_obj_set_style_pad_all(charging_tip_, 0, 0);
+            lv_obj_remove_flag(charging_tip_, LV_OBJ_FLAG_SCROLLABLE);
+            lv_obj_remove_flag(charging_tip_, LV_OBJ_FLAG_CLICKABLE);
+
+            // 内部 5 格：亮几格就是几格电量，未点亮的格子用浅灰占位。
+            for (int i = 0; i < 5; i++) {
+                lv_obj_t* seg = lv_obj_create(charging_body_);
+                lv_obj_set_size(seg, kBatSegW, kBatSegH);
+                lv_obj_set_pos(seg, kBatSegX0 + i * (kBatSegW + kBatSegGap), kBatSegY0);
+                lv_obj_set_style_radius(seg, 2, 0);
+                lv_obj_set_style_border_width(seg, 0, 0);
+                lv_obj_set_style_pad_all(seg, 0, 0);
+                lv_obj_remove_flag(seg, LV_OBJ_FLAG_SCROLLABLE);
+                lv_obj_remove_flag(seg, LV_OBJ_FLAG_CLICKABLE);
+                charging_bars_[i] = seg;
+            }
 
             charging_timer_ = lv_timer_create([](lv_timer_t* timer) {
                 auto* self = static_cast<PmBoardDisplay*>(lv_timer_get_user_data(timer));
                 self->battery_animation_forced_ = false;
-                lv_anim_delete(self->charging_icon_, nullptr);
+                lv_anim_delete(self->charging_battery_, nullptr);
                 lv_obj_add_flag(self->charging_overlay_, LV_OBJ_FLAG_HIDDEN);
                 lv_timer_pause(timer);
             }, 2000, this);
         }
 
-        const bool full = percent >= 100;
-        lv_label_set_text(charging_icon_, full ? FONT_AWESOME_BATTERY_FULL
-                                               : FONT_AWESOME_BATTERY_HALF);
-        lv_obj_set_style_text_color(charging_icon_,
-                                    lv_color_hex(full ? 0x18834C : 0xA66B00), 0);
-        if (percent >= 0) {
-            lv_label_set_text_fmt(charging_percent_, "%d%%", percent);
-        } else {
-            lv_label_set_text(charging_percent_, "--%");
+        // 外壳用强调色（充电=琥珀，满格=绿）；格数填在电池身内部。
+        const int bar_level = PercentToBarLevel(percent);
+        const bool full = bar_level >= 5;
+        const lv_color_t on_color = lv_color_hex(full ? 0x18834C : 0xA66B00);
+        const lv_color_t off_color = lv_color_hex(0xE6E6E6);
+
+        lv_obj_set_style_border_color(charging_body_, on_color, 0);
+        lv_obj_set_style_bg_color(charging_tip_, on_color, 0);
+        lv_obj_set_style_bg_opa(charging_tip_, LV_OPA_COVER, 0);
+        for (int i = 0; i < 5; i++) {
+            const bool on = i < bar_level;
+            lv_obj_set_style_bg_color(charging_bars_[i], on ? on_color : off_color, 0);
+            lv_obj_set_style_bg_opa(charging_bars_[i], LV_OPA_COVER, 0);
         }
         lv_obj_move_foreground(charging_overlay_);
         lv_obj_remove_flag(charging_overlay_, LV_OBJ_FLAG_HIDDEN);
-        lv_anim_delete(charging_icon_, nullptr);
+        lv_anim_delete(charging_battery_, nullptr);
         lv_anim_t anim;
         lv_anim_init(&anim);
-        lv_anim_set_var(&anim, charging_icon_);
+        lv_anim_set_var(&anim, charging_battery_);
         lv_anim_set_exec_cb(&anim, [](void* obj, int32_t scale) {
             lv_obj_set_style_transform_scale(static_cast<lv_obj_t*>(obj), scale, 0);
         });
-        lv_anim_set_values(&anim, 448, 512);
+        // 呼吸动画：scale 以 256 为 1.0x，这里做 0.92x~1.0x 的轻微脉动。
+        // 注意别超过 256，否则放大后的图层会超出 160x160 屏并多占渲染缓冲。
+        lv_anim_set_values(&anim, 236, 256);
         lv_anim_set_duration(&anim, 500);
         lv_anim_set_playback_duration(&anim, 500);
         lv_anim_set_repeat_count(&anim, LV_ANIM_REPEAT_INFINITE);
@@ -512,10 +577,24 @@ public:
     }
 
 private:
+    // 电池图标几何（px），屏幕 160x160。格数画在电池身内部，不用图片素材。
+    static constexpr int kBatBodyW = 88;    // 电池身宽（不含正极凸头）
+    static constexpr int kBatBodyH = 48;    // 电池身高
+    static constexpr int kBatBorder = 4;    // 外框线宽
+    static constexpr int kBatTipW = 8;      // 正极凸头宽
+    static constexpr int kBatTipH = 22;     // 正极凸头高
+    static constexpr int kBatSegW = 11;     // 单格宽
+    static constexpr int kBatSegH = 28;     // 单格高
+    static constexpr int kBatSegGap = 4;    // 格间距
+    static constexpr int kBatSegX0 = 4;     // 首格 X（相对电池身内容区，内容区已扣掉边线）
+    static constexpr int kBatSegY0 = 6;     // 首格 Y（相对电池身内容区）
+
     pm_t* pm_ = nullptr;
     lv_obj_t* charging_overlay_ = nullptr;
-    lv_obj_t* charging_icon_ = nullptr;
-    lv_obj_t* charging_percent_ = nullptr;
+    lv_obj_t* charging_battery_ = nullptr;  // 电池整体（外框 + 凸头），做呼吸动画
+    lv_obj_t* charging_body_ = nullptr;     // 电池身（描边容器，内部格子挂它上面）
+    lv_obj_t* charging_tip_ = nullptr;      // 正极凸头
+    lv_obj_t* charging_bars_[5] = {nullptr, nullptr, nullptr, nullptr, nullptr};
     lv_timer_t* charging_timer_ = nullptr;
     lv_obj_t* warning_banner_ = nullptr;
     esp_timer_handle_t warning_timer_ = nullptr;

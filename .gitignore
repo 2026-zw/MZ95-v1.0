@@ -5,6 +5,7 @@ build/
 /build-wakeword-fix/
 /local_config/config.json
 /sdkconfig.no_bt.bak
+/sdkconfig.plain_defaults.bak
 .vscode/
 .devcontainer/
 releases/
@@ -38,3 +39,6 @@ mmap_generate_*.h
 *.bin
 !third_party/blufi_app/bin/blufi_app.bin
 dependencies.lock
+
+# ── 本地助手工作目录（AI 记忆/临时记录，不入库）──────────────────────
+.workbuddy/
