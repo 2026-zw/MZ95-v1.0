@@ -100,20 +100,17 @@
   低压保护已使能
   采样 VALID（2000~4600mV）
   当前是电池供电（没插 DC/USB）
-  平均电压 < BATTERY_LOW_VOLTAGE_MV（mz95-v1.0 板级默认 3650mV）
-连续满足 BATTERY_LOW_VOLTAGE_SECONDS（mz95-v1.0 板级默认 5）秒
+  平均电压 < BATTERY_LOW_VOLTAGE_MV（默认 3300mV）
+连续满足 BATTERY_LOW_VOLTAGE_SECONDS（默认 10）秒
   → 打 ERROR 日志 → 回调板级 PowerOff()（拉低 MCU_SLEEP 整机断电）
 ```
 
-* 5 秒去抖是防「大音量瞬间压降」误触发（输入本身已经是 8 点平均）；
-  期间每秒打一条 `low battery ... N/5 s before power off`。
+* 10 秒去抖是防「大音量瞬间压降」误触发；期间每秒打一条 `low battery ... N/10 s before power off`。
 * 电压回升到阈值以上会打 `battery recovered` 并清零计数。
 * 插着 DC/USB 时完全不判。
 * 想关掉：menuconfig → `Protect battery from over-discharge`。
-* **注意**：采样点在 VCC 上（经过 Q2 这颗 P-MOS 负载开关），比电芯端低几十 mV。
-* **3650mV 是「低于 25% 关机」之外的电压兜底**：正确曲线下 25% ≈ 3.72V，
-  正常时先由 25% 触发；一旦百分比被算高，这条硬线保证不会出现
-  「显示有电却带载开不了机」。
+* **注意**：采样点在 VCC 上（经过 Q2 这颗 P-MOS 负载开关），比电芯端低几十 mV，
+  所以 3300mV 阈值对电芯而言大约是 3.35V，偏保守（宁可早关也不过放）。
 
 ### 2.4 日志
 
@@ -123,8 +120,8 @@
 I (45120) Mz95Power: [periodic] battery: raw=2011 pin=1658mV vbat=4084mV(avg of 8, now 4091mV) level=74% full=4350mV src=battery (discharging)
 I (55120) Mz95Power: [periodic] battery: raw=1533 pin=2531mV vbat=3822mV(avg of 8, now 3810mV) level=57% full=4350mV src=DC/USB (charging/external power)
 W (60120) Mz95Power: [periodic] battery: raw=1150 pin=948mV vbat=2367mV INVALID (expect 2000~4600mV) level=-- src=battery — 检查 R19/R20 分压与 VBAT_DET 走线
-W (62120) Mz95Power: low battery 3642mV (threshold 3650mV): 3/5 s before power off
-E (69120) Mz95Power: battery 3635mV below 3650mV for 5s, protecting cell -> power off now
+W (62120) Mz95Power: low battery 3288mV (threshold 3300mV): 3/10 s before power off
+E (69120) Mz95Power: battery 3271mV below 3300mV for 10s, protecting cell -> power off now
 ```
 
 开机额外打一条 `[boot]`，不用等 10 秒。
@@ -140,7 +137,7 @@ I Mz95Power: power source at boot: battery (GPIO16 level=0)
 | 使用方 | 接口 | 效果 |
 |---|---|---|
 | 无操作自动关机（`AutoShutdownTimer`） | `IsDcInPowered()` → `PowerManager::IsExternalPower()` | 「只在电池供电时关机」的判据统一到一处，实时读电平不缓存 |
-| 电量界面 | `PmBoardDisplay::PostBatteryStatus()` | **不再显示精确百分比**，分格规则：**≤25%→1 格**、26~50%→2 格、51~75%→3 格、**76~100%→4 格**（`PercentToBarLevel()`，4 格全用；只有 0/无效读数才全空）。插着 DC/USB 时**常驻显示**（电量跨档才重绘），**聆听/说话/配网时自动让出屏幕**（`SetBatteryOverlaySuppressed()`），回到空闲再显示。电池图标本身用 LVGL 图元画（外框 `charging_body_` + 正极 `charging_tip_` ），格数直接填在外框内部（`charging_bars_[4]`），**不依赖图片素材**，几何尺寸集中在 `kBat*` 常量 |
+| 电量界面 | `PmBoardDisplay::PostBatteryStatus()` | **不再显示精确百分比**，分格规则：**≤25%→1 格**、26~50%→2 格、51~75%→3 格、**76~100%→4 格**（`PercentToBarLevel()`，4 格全用；只有 0/无效读数才全空）。**插线时只显示 2 秒电池动画后自动收起（与原来一致），不常驻**；低电量关机时强制显示一次。电池图标本身用 LVGL 图元画（外框 `charging_body_` + 正极 `charging_tip_` ），格数直接填在外框内部（`charging_bars_[4]`），**不依赖图片素材**，几何尺寸集中在 `kBat*` 常量 |
 | 低电提示音/倒计时 | `OnBatterySample()` | 电池供电且 **≤25%**：显示 1 格 → 先播 `low_battery_shutdown.ogg` → 顶层 toast 倒计时 **10 秒**（每秒更新）→ 期间插线则取消；超时 → 记 `lb_off` 并断电 |
 | 开机低电量 | `Mz95V1Board::OnAudioServiceReady()` | 开机检查 **≤25%** 时同样进入 10 秒倒计时（不再直接关机），继续正常启动，方便插线取消 |
 | MCP 设备状态 `battery.level/charging` | `Board::GetBatteryLevel()`（`WifiBoard::GetDeviceStatusJson` 走 `Board::GetInstance()`） | 仍上报 1~100 的百分比（只用于问答/日志，不参与界面显示） |
@@ -469,11 +466,11 @@ E Mz95V1Board: GPIO drive check: SCL(GPIO46) pull-low=1 release=1 -> ABNORMAL!  
 | `POWER_DEBUG_DISPLAY` | n | **电量调试显示模式**（临时）：屏幕顶层常驻实时百分比+电池图标，不受聆听/说话/配网影响、拔线也显示；每秒刷新。正式发布保持关闭 |
 | `BATTERY_FULL_VOLTAGE` | 4.35V | 满充电压（4.35V / 4.20V），派生 `BATTERY_FULL_MV` |
 | `BATTERY_LOW_VOLTAGE_SHUTDOWN` | y | 低压保护开关 |
-| `BATTERY_LOW_VOLTAGE_MV` | 3650（mz95 板级） | 低压兜底阈值 mV（mV 范围已放宽到 2800~4000） |
-| `BATTERY_LOW_VOLTAGE_SECONDS` | 5（mz95 板级） | 低压持续多少秒才关机 |
+| `BATTERY_LOW_VOLTAGE_MV` | 3300 | 低压阈值 mV |
+| `BATTERY_LOW_VOLTAGE_SECONDS` | 10 | 低压持续多少秒才关机 |
 | `GSENSOR_ENABLE` | y | 加速度计开关 |
 | `GSENSOR_LOG_INTERVAL_SECONDS` | 3 | 加速度日志周期 |
-| `AUTO_SHUTDOWN_*` | **当前关闭** | 待机无操作自动关机（原 300 秒，暂时关掉；低电/兜底/长按关机不受影响） |
+| `AUTO_SHUTDOWN_*` | 启用（300s） | 待机无操作自动关机（任何电源；插着 DC 空闲会进深睡，按键唤醒） |
 
 ---
 

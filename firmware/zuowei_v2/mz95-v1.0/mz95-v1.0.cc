@@ -450,9 +450,8 @@ bool Mz95V1Board::GetBatteryLevel(int &level, bool &charging, bool &discharging)
   }
   charging = power_manager_->IsExternalPower();
   discharging = !charging;
-  // 对外（语音问答/MCP/设备状态）也只报四档 25/50/75/100，和界面分格一致。
-  const int raw_level = power_manager_->GetLevel();
-  level = raw_level < 50 ? 25 : (raw_level < 75 ? 50 : (raw_level < 100 ? 75 : 100));
+  // 对外（语音问答/MCP/设备状态）仍上报 1~100 的原始百分比（和原来一致）。
+  level = power_manager_->GetLevel();
   return true;
 }
 
@@ -1041,16 +1040,14 @@ void Mz95V1Board::OnStateChanged() {
 
   if (state == kDeviceStateIdle) {
     display->StartIdleTimer();
-    // 产品要求：开机不再显示 UUID 二维码，只在配网状态（上方
-    // ShowWifiConfigUuidQr）显示。需要恢复时把下面几行取消注释即可。
-    // bool network_ready = WifiStation::GetInstance().IsConnected();
-    // if (GetNetworkType() == NetworkType::ML307) {
-    //   auto* modem = static_cast<AtModem*>(GetNetwork());
-    //   network_ready = modem != nullptr && modem->network_ready();
-    // }
-    // if (network_ready) {
-    //   display->RequestStartupUuidQr(GetUuid());
-    // }
+    bool network_ready = WifiStation::GetInstance().IsConnected();
+    if (GetNetworkType() == NetworkType::ML307) {
+      auto* modem = static_cast<AtModem*>(GetNetwork());
+      network_ready = modem != nullptr && modem->network_ready();
+    }
+    if (network_ready) {
+      display->RequestStartupUuidQr(GetUuid());
+    }
   } else {
     display->StopIdleTimer();
   }

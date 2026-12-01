@@ -412,11 +412,7 @@ public:
                 // 调试模式常驻，不自动收起。
                 lv_timer_pause(timer);
 #else
-                // 充电时常驻：只有强制动画（低电量关机）才在 2 秒后收起。
-                if (self->last_battery_charging_ && !self->battery_overlay_suppressed_) {
-                    lv_timer_pause(timer);
-                    return;
-                }
+                // 和原来一样：插线动画只播 2 秒，到点自动收起。
                 lv_anim_delete(self->charging_battery_, nullptr);
                 lv_obj_add_flag(self->charging_overlay_, LV_OBJ_FLAG_HIDDEN);
                 lv_timer_pause(timer);
@@ -468,13 +464,9 @@ public:
             lv_anim_set_repeat_count(&anim, LV_ANIM_REPEAT_INFINITE);
             lv_anim_start(&anim);
         }
-        if (force) {
-            // 强制动画（低电量关机）2 秒后收起；普通充电显示常驻。
-            lv_timer_reset(charging_timer_);
-            lv_timer_resume(charging_timer_);
-        } else {
-            lv_timer_pause(charging_timer_);
-        }
+        // 和原来一样：无论普通充电还是低电强制动画，都 2 秒后自动收起。
+        lv_timer_reset(charging_timer_);
+        lv_timer_resume(charging_timer_);
     }
 
     // 聆听/说话/配网时暂时让出屏幕；解除后若仍在充电则恢复常驻电池显示。
