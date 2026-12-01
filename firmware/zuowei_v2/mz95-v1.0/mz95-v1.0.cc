@@ -367,13 +367,31 @@ void Mz95V1Board::InitializePowerManager() {
         percent, external_power);
   });
 
-  // 1Hz 电量采样：电池供电且电量 <=10% 连续 3 秒，先告警再关机。
+  // 1Hz 电量采样：电池供电且电量 <25% 连续 3 秒，先告警再关机。
   power_manager_->OnBatterySample([this](const Mz95PowerManager::Status &st) {
     // 音频服务就绪前不在这里关机：开机低电量由 OnAudioServiceReady()
     // 在提示音可用之后统一处理，避免直接黑屏断电。
     if (!audio_service_ready_.load()) {
       return;
     }
+#ifdef CONFIG_POWER_DEBUG_DISPLAY
+    // 电量调试显示模式：每秒刷新屏幕上的实时百分比 + 电池图标，
+    // 不受聆听/说话/配网状态影响（配网二维码会被盖住，调试时注意）。
+    if (st.valid && display_ != nullptr) {
+      static_cast<PmBoardDisplay *>(display_)->PostBatteryStatus(st.level, st.external_power);
+    }
+#else
+    // 充电时电池图标常驻：电量跨档（25/50/75/100）才重绘一次。
+    if (st.valid && st.external_power && display_ != nullptr) {
+      const int stage = PmBoardDisplay::PercentToBarLevel(st.level);
+      if (stage != last_charging_stage_) {
+        last_charging_stage_ = stage;
+        static_cast<PmBoardDisplay *>(display_)->PostBatteryStatus(st.level, true);
+      }
+    } else if (!st.external_power) {
+      last_charging_stage_ = -1;
+    }
+#endif
     if (!st.valid || st.external_power || st.level > kLowBatteryPercent) {
       low_battery_ticks_ = 0;
       return;
@@ -417,7 +435,9 @@ bool Mz95V1Board::GetBatteryLevel(int &level, bool &charging, bool &discharging)
   }
   charging = power_manager_->IsExternalPower();
   discharging = !charging;
-  level = power_manager_->GetLevel();
+  // 对外（语音问答/MCP/设备状态）也只报四档 25/50/75/100，和界面分格一致。
+  const int raw_level = power_manager_->GetLevel();
+  level = raw_level < 50 ? 25 : (raw_level < 75 ? 50 : (raw_level < 100 ? 75 : 100));
   return true;
 }
 
@@ -931,16 +951,23 @@ void Mz95V1Board::OnStateChanged() {
     display->HideWifiConfigUuidQr();
   }
 
+  // 充电时电池图标常驻；聆听/说话/配网时让出屏幕，显示回表情或二维码。
+  display->SetBatteryOverlaySuppressed(
+      state == kDeviceStateListening || state == kDeviceStateSpeaking ||
+      state == kDeviceStateWifiConfiguring);
+
   if (state == kDeviceStateIdle) {
     display->StartIdleTimer();
-    bool network_ready = WifiStation::GetInstance().IsConnected();
-    if (GetNetworkType() == NetworkType::ML307) {
-      auto* modem = static_cast<AtModem*>(GetNetwork());
-      network_ready = modem != nullptr && modem->network_ready();
-    }
-    if (network_ready) {
-      display->RequestStartupUuidQr(GetUuid());
-    }
+    // 产品要求：开机不再显示 UUID 二维码，只在配网状态（上方
+    // ShowWifiConfigUuidQr）显示。需要恢复时把下面几行取消注释即可。
+    // bool network_ready = WifiStation::GetInstance().IsConnected();
+    // if (GetNetworkType() == NetworkType::ML307) {
+    //   auto* modem = static_cast<AtModem*>(GetNetwork());
+    //   network_ready = modem != nullptr && modem->network_ready();
+    // }
+    // if (network_ready) {
+    //   display->RequestStartupUuidQr(GetUuid());
+    // }
   } else {
     display->StopIdleTimer();
   }

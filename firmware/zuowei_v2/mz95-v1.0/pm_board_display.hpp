@@ -284,11 +284,11 @@ public:
         pm_send_event(pm_, APP_EVT_DEVICE_STATE, &evt, sizeof(evt));
     }
 
-    // 模糊电量：1%~100% 映射为 1~5 格（每 20% 一格，向上取整）。
-    //   1~20%  -> 1 格     21~40% -> 2 格    41~60% -> 3 格
-    //   61~80% -> 4 格     81~100% -> 5 格   0/无效 -> 0 格（全部空心）
-    // 电压估算出来的百分比本身不准（尤其是充电时电压被抬高），
-    // 所以界面上不再显示精确百分比，只显示分格电量。
+    // 四阶段电量：25% / 50% / 75% / 100%，对应 1~4 格。
+    //   25~49% -> 1 格(25%)   50~74% -> 2 格(50%)
+    //   75~99% -> 3 格(75%)   100%   -> 4 格(100%)   0/无效 -> 0 格
+    // 低于 25% 会触发低电关机，所以运行中最低就是 1 格（25%）。
+    // 电压估算本身不准（尤其充电时电压被抬高），界面只给这四档，不给精确百分比。
     static int PercentToBarLevel(int percent) {
         if (percent <= 0) {
             return 0;
@@ -296,20 +296,26 @@ public:
         if (percent > 100) {
             percent = 100;
         }
-        int level = (percent * 5 + 99) / 100;  // ceil(percent / 20)
-        if (level < 1) {
-            level = 1;
+        if (percent < 50) {
+            return 1;  // 25%
         }
-        if (level > 5) {
-            level = 5;
+        if (percent < 75) {
+            return 2;  // 50%
         }
-        return level;
+        if (percent < 100) {
+            return 3;  // 75%
+        }
+        return 4;      // 100%
     }
 
     // 开机动画期间延后充电提示，避免顶层遮挡动画。
     // force=true：低电量关机前强制借用这个电池动画，即使开机动画还在播放。
+    // 非 force 的充电显示会常驻，直到拔线或被 SetBatteryOverlaySuppressed 让出屏幕。
     void PostBatteryStatus(int percent, bool charging, bool force = false) {
         DisplayLockGuard lock(this);
+        last_battery_percent_ = percent;
+        last_battery_charging_ = charging;
+#ifndef CONFIG_POWER_DEBUG_DISPLAY
         if (!charging) {
             // 低电量关机时强制显示的是“电池动画”，不要被紧随其后的
             // 真实充电状态（charging=false）立刻隐藏。
@@ -317,13 +323,17 @@ public:
                 return;
             }
             pending_charging_percent_ = -1;
-            if (charging_overlay_) {
-                lv_anim_delete(charging_battery_, nullptr);
-                lv_obj_add_flag(charging_overlay_, LV_OBJ_FLAG_HIDDEN);
-                lv_timer_pause(charging_timer_);
-            }
+            HideBatteryOverlayLocked();
             return;
         }
+        if (battery_overlay_suppressed_ && !force) {
+            // 聆听/说话/配网时让位给表情或二维码；数值已记录，解除后恢复。
+            HideBatteryOverlayLocked();
+            return;
+        }
+#else
+        // 电量调试显示模式：拔线、聆听、说话、配网时都不隐藏，常驻显示。
+#endif
         if (boot_overlay_ && !force) {
             pending_charging_percent_ = percent;
             return;
@@ -342,7 +352,7 @@ public:
             lv_obj_remove_flag(charging_overlay_, LV_OBJ_FLAG_SCROLLABLE);
 
             // 用 LVGL 基础图元直接画一个电池：空心圆角矩形当电池身、小方块当正极，
-            // 电量格填在电池身内部（1~5 格），不再额外摆一排独立方块。
+            // 电量格填在电池身内部（1~4 格），不再额外摆一排独立方块。
             // 全部是矢量图元，不需要图片素材，尺寸只改下面的 kBat* 常量。
             charging_battery_ = lv_obj_create(charging_overlay_);
             lv_obj_set_size(charging_battery_, kBatBodyW + kBatTipW, kBatBodyH);
@@ -374,8 +384,8 @@ public:
             lv_obj_remove_flag(charging_tip_, LV_OBJ_FLAG_SCROLLABLE);
             lv_obj_remove_flag(charging_tip_, LV_OBJ_FLAG_CLICKABLE);
 
-            // 内部 5 格：亮几格就是几格电量，未点亮的格子用浅灰占位。
-            for (int i = 0; i < 5; i++) {
+            // 内部 4 格：亮几格就是 25/50/75/100，未点亮的格子用浅灰占位。
+            for (int i = 0; i < 4; i++) {
                 lv_obj_t* seg = lv_obj_create(charging_body_);
                 lv_obj_set_size(seg, kBatSegW, kBatSegH);
                 lv_obj_set_pos(seg, kBatSegX0 + i * (kBatSegW + kBatSegGap), kBatSegY0);
@@ -387,47 +397,110 @@ public:
                 charging_bars_[i] = seg;
             }
 
+#ifdef CONFIG_POWER_DEBUG_DISPLAY
+            // 电量调试显示模式：电池图标下方显示实时百分比。
+            battery_percent_label_ = lv_label_create(charging_overlay_);
+            lv_obj_set_style_text_font(battery_percent_label_, APP_FONT_PUHUI_20, 0);
+            lv_obj_set_style_text_color(battery_percent_label_, lv_color_black(), 0);
+            lv_obj_align(battery_percent_label_, LV_ALIGN_CENTER, 0, kBatBodyH / 2 + 20);
+            lv_label_set_text(battery_percent_label_, "--");
+#endif
+
             charging_timer_ = lv_timer_create([](lv_timer_t* timer) {
                 auto* self = static_cast<PmBoardDisplay*>(lv_timer_get_user_data(timer));
                 self->battery_animation_forced_ = false;
+#ifdef CONFIG_POWER_DEBUG_DISPLAY
+                // 调试模式常驻，不自动收起。
+                lv_timer_pause(timer);
+#else
+                // 充电时常驻：只有强制动画（低电量关机）才在 2 秒后收起。
+                if (self->last_battery_charging_ && !self->battery_overlay_suppressed_) {
+                    lv_timer_pause(timer);
+                    return;
+                }
                 lv_anim_delete(self->charging_battery_, nullptr);
                 lv_obj_add_flag(self->charging_overlay_, LV_OBJ_FLAG_HIDDEN);
                 lv_timer_pause(timer);
+#endif
             }, 2000, this);
         }
 
         // 外壳用强调色（充电=琥珀，满格=绿）；格数填在电池身内部。
         const int bar_level = PercentToBarLevel(percent);
-        const bool full = bar_level >= 5;
+        const bool full = bar_level >= 4;
         const lv_color_t on_color = lv_color_hex(full ? 0x18834C : 0xA66B00);
         const lv_color_t off_color = lv_color_hex(0xE6E6E6);
 
         lv_obj_set_style_border_color(charging_body_, on_color, 0);
         lv_obj_set_style_bg_color(charging_tip_, on_color, 0);
         lv_obj_set_style_bg_opa(charging_tip_, LV_OPA_COVER, 0);
-        for (int i = 0; i < 5; i++) {
+        for (int i = 0; i < 4; i++) {
             const bool on = i < bar_level;
             lv_obj_set_style_bg_color(charging_bars_[i], on ? on_color : off_color, 0);
             lv_obj_set_style_bg_opa(charging_bars_[i], LV_OPA_COVER, 0);
         }
+#ifdef CONFIG_POWER_DEBUG_DISPLAY
+        if (battery_percent_label_ != nullptr) {
+            lv_label_set_text_fmt(battery_percent_label_, "%d%%", percent);
+        }
+#endif
+        // 已经显示时只更新格数/数字，不重启呼吸动画（调试模式每秒刷新会抖）。
+        const bool overlay_was_visible =
+            !lv_obj_has_flag(charging_overlay_, LV_OBJ_FLAG_HIDDEN);
         lv_obj_move_foreground(charging_overlay_);
         lv_obj_remove_flag(charging_overlay_, LV_OBJ_FLAG_HIDDEN);
-        lv_anim_delete(charging_battery_, nullptr);
-        lv_anim_t anim;
-        lv_anim_init(&anim);
-        lv_anim_set_var(&anim, charging_battery_);
-        lv_anim_set_exec_cb(&anim, [](void* obj, int32_t scale) {
-            lv_obj_set_style_transform_scale(static_cast<lv_obj_t*>(obj), scale, 0);
-        });
-        // 呼吸动画：scale 以 256 为 1.0x，这里做 0.92x~1.0x 的轻微脉动。
-        // 注意别超过 256，否则放大后的图层会超出 160x160 屏并多占渲染缓冲。
-        lv_anim_set_values(&anim, 236, 256);
-        lv_anim_set_duration(&anim, 500);
-        lv_anim_set_playback_duration(&anim, 500);
-        lv_anim_set_repeat_count(&anim, LV_ANIM_REPEAT_INFINITE);
-        lv_anim_start(&anim);
-        lv_timer_reset(charging_timer_);
-        lv_timer_resume(charging_timer_);
+        if (!overlay_was_visible) {
+            lv_anim_delete(charging_battery_, nullptr);
+            lv_anim_t anim;
+            lv_anim_init(&anim);
+            lv_anim_set_var(&anim, charging_battery_);
+            lv_anim_set_exec_cb(&anim, [](void* obj, int32_t scale) {
+                lv_obj_set_style_transform_scale(static_cast<lv_obj_t*>(obj), scale, 0);
+            });
+            // 呼吸动画：scale 以 256 为 1.0x，这里做 0.92x~1.0x 的轻微脉动。
+            // 注意别超过 256，否则放大后的图层会超出 160x160 屏并多占渲染缓冲。
+            lv_anim_set_values(&anim, 236, 256);
+            lv_anim_set_duration(&anim, 500);
+            lv_anim_set_playback_duration(&anim, 500);
+            lv_anim_set_repeat_count(&anim, LV_ANIM_REPEAT_INFINITE);
+            lv_anim_start(&anim);
+        }
+        if (force) {
+            // 强制动画（低电量关机）2 秒后收起；普通充电显示常驻。
+            lv_timer_reset(charging_timer_);
+            lv_timer_resume(charging_timer_);
+        } else {
+            lv_timer_pause(charging_timer_);
+        }
+    }
+
+    // 聆听/说话/配网时暂时让出屏幕；解除后若仍在充电则恢复常驻电池显示。
+    void SetBatteryOverlaySuppressed(bool suppressed) {
+#ifdef CONFIG_POWER_DEBUG_DISPLAY
+        // 电量调试显示模式：不受聆听/说话/配网影响。
+        (void)suppressed;
+        return;
+#endif
+        bool restore = false;
+        int percent = 0;
+        {
+            DisplayLockGuard lock(this);
+            if (battery_overlay_suppressed_ == suppressed) {
+                return;
+            }
+            battery_overlay_suppressed_ = suppressed;
+            if (suppressed) {
+                if (!battery_animation_forced_) {
+                    HideBatteryOverlayLocked();
+                }
+            } else if (last_battery_charging_ && last_battery_percent_ >= 0) {
+                restore = true;
+                percent = last_battery_percent_;
+            }
+        }
+        if (restore) {
+            PostBatteryStatus(percent, true);
+        }
     }
 
     // --- Override all virtuals that reference SetupUI widgets ---
@@ -583,22 +656,38 @@ private:
     static constexpr int kBatBorder = 4;    // 外框线宽
     static constexpr int kBatTipW = 8;      // 正极凸头宽
     static constexpr int kBatTipH = 22;     // 正极凸头高
-    static constexpr int kBatSegW = 11;     // 单格宽
+    static constexpr int kBatSegW = 15;     // 单格宽（4 格：4*15+3*5=75，放进 80px 内容区）
     static constexpr int kBatSegH = 28;     // 单格高
-    static constexpr int kBatSegGap = 4;    // 格间距
-    static constexpr int kBatSegX0 = 4;     // 首格 X（相对电池身内容区，内容区已扣掉边线）
+    static constexpr int kBatSegGap = 5;    // 格间距
+    static constexpr int kBatSegX0 = 2;     // 首格 X（相对电池身内容区，内容区已扣掉边线）
     static constexpr int kBatSegY0 = 6;     // 首格 Y（相对电池身内容区）
+
+    // 调用者需持有 display 锁。
+    void HideBatteryOverlayLocked() {
+        if (!charging_overlay_) {
+            return;
+        }
+        lv_anim_delete(charging_battery_, nullptr);
+        lv_obj_add_flag(charging_overlay_, LV_OBJ_FLAG_HIDDEN);
+        if (charging_timer_) {
+            lv_timer_pause(charging_timer_);
+        }
+    }
 
     pm_t* pm_ = nullptr;
     lv_obj_t* charging_overlay_ = nullptr;
     lv_obj_t* charging_battery_ = nullptr;  // 电池整体（外框 + 凸头），做呼吸动画
     lv_obj_t* charging_body_ = nullptr;     // 电池身（描边容器，内部格子挂它上面）
     lv_obj_t* charging_tip_ = nullptr;      // 正极凸头
-    lv_obj_t* charging_bars_[5] = {nullptr, nullptr, nullptr, nullptr, nullptr};
+    lv_obj_t* charging_bars_[4] = {nullptr, nullptr, nullptr, nullptr};
     lv_timer_t* charging_timer_ = nullptr;
     lv_obj_t* warning_banner_ = nullptr;
     esp_timer_handle_t warning_timer_ = nullptr;
     bool battery_animation_forced_ = false;
+    bool battery_overlay_suppressed_ = false;  // 聆听/说话/配网时让出屏幕
+    int last_battery_percent_ = -1;            // 最近一次充电状态下的电量
+    bool last_battery_charging_ = false;
+    lv_obj_t* battery_percent_label_ = nullptr;  // 调试模式下的实时百分比
     int pending_charging_percent_ = -1;
     esp_timer_handle_t idle_timer_ = nullptr;
     // 开机动画（只播一次）：盖在 lv_layer_top() 上的 boot.vpg

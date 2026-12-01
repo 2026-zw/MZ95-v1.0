@@ -106,14 +106,17 @@ private:
   std::atomic<bool> automatic_power_off_{false};
   int power_off_sound_wait_ms_ = 2000;
 
-  // 低电量（<=10%）保护：先显示分格电量 + 播报关机提示音，再走正常关机流程。
-  static constexpr int kLowBatteryPercent = 10;
+  // 低电量（<=25%）保护：四阶段里 25% 就是最低档，低于 25% 关机，
+  // 先显示分格电量 + 播报关机提示音，再走正常关机流程。
+  static constexpr int kLowBatteryPercent = 25;
   static constexpr int kLowBatteryConfirmSeconds = 3;
   // low_battery_shutdown.ogg 约 2.3 s，留足余量等它播完再断电。
   static constexpr int kLowBatterySoundWaitMs = 4000;
   void RequestLowBatteryShutdown(bool at_boot);
   void RunLowBatteryShutdown();
   int low_battery_ticks_ = 0;
+  // 充电时常驻电池图标：只在跨档（25/50/75/100）时重绘。
+  int last_charging_stage_ = -1;
   std::atomic<bool> low_battery_shutdown_started_{false};
   std::atomic<bool> low_battery_at_boot_{false};
   std::atomic<bool> audio_service_ready_{false};

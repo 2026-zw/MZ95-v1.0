@@ -15,10 +15,13 @@ namespace {
 // 充电满电判定：5 分钟内电量增长不超过 3% 视为充满。
 constexpr int kFullChargeWindowTicks = 5 * 60;  // 1Hz 采样
 constexpr int kFullChargeMaxDeltaPercent = 3;
-// 防止把充电异常/电压采样异常误判成“已充满”：平台电压至少接近满充电压。
-constexpr int kFullChargeMinMvBelowFull = 400;
+// 防止把充电异常/电压采样异常误判成“已充满”：平台电压必须接近满充电压。
+// 满充 4.35V 留 100mV 余量 -> 只有 >=4.25V 才允许标定；3.95V(半满)再也标不了。
+constexpr int kFullChargeMinMvBelowFull = 100;
 constexpr const char *kFullChargeNvsNamespace = "battery";
-constexpr const char *kFullChargeNvsKey = "full_mv";
+// 换新 key（full_mv -> full_mv2）：旧固件把锚点标低到 3.95V 也写在这个命名空间里，
+// 换名后新固件不再读取旧值，存量设备升级后自动回到 menuconfig 的 4.35V。
+constexpr const char *kFullChargeNvsKey = "full_mv2";
 
 // 电量曲线：以「满充电压的千分比 → 电量%」表示，按 4.2V 电芯标定：
 //   714‰=3.00V→0%  845‰=3.55V→20%  881‰=3.70V→40%
@@ -70,7 +73,8 @@ bool Mz95PowerManager::Init() {
     Settings battery_settings(kFullChargeNvsNamespace, false);
     const int stored_full_mv =
         battery_settings.GetInt(kFullChargeNvsKey, 0);
-    if (stored_full_mv >= 3600 && stored_full_mv <= kMaxPlausibleMv) {
+    // 只接受接近满充的锚点（>=4.2V）；更低的旧值一律丢弃，避免升级后继续虚高。
+    if (stored_full_mv >= 4200 && stored_full_mv <= kMaxPlausibleMv) {
       full_charge_mv_ = stored_full_mv;
       full_mv_from_nvs = true;
     }
@@ -281,7 +285,7 @@ void Mz95PowerManager::UpdateFullChargeDetection() {
 }
 
 void Mz95PowerManager::CalibrateFullCharge(int measured_mv) {
-  if (measured_mv < 3800 || measured_mv > kMaxPlausibleMv) {
+  if (measured_mv < 4200 || measured_mv > kMaxPlausibleMv) {
     return;
   }
 
@@ -406,8 +410,8 @@ void Mz95PowerManager::LogOnce(const char *reason) {
   }
 
   ESP_LOGI(TAG, "[%s] battery: raw=%d pin=%dmV vbat=%dmV(avg of %d, now %dmV) level=%d%% "
-                "src=%s%s",
+                "full=%dmV src=%s%s",
            reason, status_.raw, status_.pin_mv, status_.battery_mv, status_.samples,
-           status_.instant_battery_mv, status_.level, source,
+           status_.instant_battery_mv, status_.level, full_charge_mv_, source,
            status_.external_power ? " (charging/external power)" : " (discharging)");
 }

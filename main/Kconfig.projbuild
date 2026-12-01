@@ -542,6 +542,16 @@ config POWER_LOG_INTERVAL_SECONDS
         电量日志打印周期，默认 10 秒一条。
         日志格式：raw=ADC原始值 pin=引脚mV vbat=折算电池mV level=百分比 src=电源来源
 
+config POWER_DEBUG_DISPLAY
+    bool "Battery debug display (电量调试显示模式)"
+    depends on POWER_MANAGEMENT_ENABLE
+    default n
+    help
+        临时测试用：在屏幕顶层常驻显示实时电量百分比 + 电池图标，
+        不受聆听/说话/配网状态影响，拔掉充电线也继续显示，
+        每秒按最新采样刷新一次。
+        仅用于电量调试/放电测试，正式发布请保持关闭（默认 n）。
+
 choice BATTERY_FULL_VOLTAGE
     prompt "Battery full-charge voltage (电池满充电压)"
     depends on POWER_MANAGEMENT_ENABLE
@@ -576,10 +586,11 @@ config BATTERY_LOW_VOLTAGE_SHUTDOWN
 config BATTERY_LOW_VOLTAGE_MV
     int "Low voltage threshold (mV)"
     depends on BATTERY_LOW_VOLTAGE_SHUTDOWN
-    range 2800 3600
+    range 2800 4000
     default 3300
     help
-        低压保护阈值，默认 3300mV。
+        低压保护阈值，默认 3300mV。mz95-v1.0 板级设为 3650mV，
+        作为「低于 25% 关机」之外的电压兜底。
 
 config BATTERY_LOW_VOLTAGE_SECONDS
     int "Low voltage duration before shutdown (seconds)"
