@@ -367,10 +367,9 @@ void Mz95V1Board::InitializePowerManager() {
         percent, external_power);
   });
 
-  // 1Hz 电量采样：电池供电且电量 <25% 连续 3 秒，先告警再关机。
+  // 1Hz 电量采样：<=25% 进入空电状态，播报后给 10 秒倒计时，插线则取消。
   power_manager_->OnBatterySample([this](const Mz95PowerManager::Status &st) {
-    // 音频服务就绪前不在这里关机：开机低电量由 OnAudioServiceReady()
-    // 在提示音可用之后统一处理，避免直接黑屏断电。
+    // 音频服务就绪前不在这里处理：开机低电量由 OnAudioServiceReady() 统一触发。
     if (!audio_service_ready_.load()) {
       return;
     }
@@ -392,20 +391,36 @@ void Mz95V1Board::InitializePowerManager() {
       last_charging_stage_ = -1;
     }
 #endif
-    if (!st.valid || st.external_power || st.level > kLowBatteryPercent) {
-      low_battery_ticks_ = 0;
+
+    if (!st.valid) {
+      CancelLowBatteryCountdown(false);
       return;
     }
-    if (low_battery_shutdown_started_.load()) {
+    if (st.external_power) {
+      // 插着充电线：取消倒计时，不再判断低电。
+      CancelLowBatteryCountdown(true);
       return;
     }
-    low_battery_ticks_++;
-    if (low_battery_ticks_ >= kLowBatteryConfirmSeconds) {
-      ESP_LOGW(TAG,
-               "Battery %d%% <= %d%% for %d s, requesting low-battery shutdown",
-               st.level, kLowBatteryPercent, kLowBatteryConfirmSeconds);
-      RequestLowBatteryShutdown(false);
+    if (st.level >= kLowBatteryPercent) {
+      // 25% 仍显示 1 格；低于 25%（<=24）才进入低电倒计时。
+      CancelLowBatteryCountdown(false);
+      return;
     }
+    if (!low_battery_countdown_active_) {
+      BeginLowBatteryCountdown();
+      return;
+    }
+    low_battery_grace_ticks_++;
+    const int remain = kLowBatteryGraceSeconds - low_battery_grace_ticks_;
+    if (remain > 0) {
+      if (display_ != nullptr) {
+        char buf[64];
+        std::snprintf(buf, sizeof(buf), "电量低，请插充电\n%d 秒后关机", remain);
+        static_cast<PmBoardDisplay *>(display_)->UpdateWarningText(buf);
+      }
+      return;
+    }
+    ExpireLowBatteryCountdown();
   });
 
 #ifdef CONFIG_BATTERY_LOW_VOLTAGE_SHUTDOWN
@@ -456,14 +471,15 @@ bool Mz95V1Board::OnAudioServiceReady() {
     ESP_LOGW(TAG, "Boot battery sample invalid, skip low-battery check");
     return true;
   }
-  if (st.level > kLowBatteryPercent) {
+  if (st.level >= kLowBatteryPercent) {
     return true;
   }
 
-  ESP_LOGW(TAG, "Boot with low battery: %d%% (%dmV), alert then power off",
-           st.level, st.battery_mv);
-  RequestLowBatteryShutdown(true);
-  return false;  // 已接管启动流程：不再联网/配网
+  ESP_LOGW(TAG, "Boot with low battery: %d%% (<%d%%), start %d s countdown",
+           st.level, kLowBatteryPercent, kLowBatteryGraceSeconds);
+  BeginLowBatteryCountdown();
+  // 继续正常启动：10 秒内插上充电线可以取消关机。
+  return true;
 }
 
 void Mz95V1Board::RequestLowBatteryShutdown(bool at_boot) {
@@ -513,6 +529,73 @@ void Mz95V1Board::RunLowBatteryShutdown() {
   }
 
   PowerOff(false, Lang::Sounds::OGG_LOW_BATTERY_SHUTDOWN, kLowBatterySoundWaitMs);
+}
+
+// ------------------- 低电倒计时（开机/运行统一） -------------------
+// <=25% 进入空电状态：先播低电语音，再给 10 秒插线；期间插线取消，超时断电。
+void Mz95V1Board::BeginLowBatteryCountdown() {
+  if (low_battery_shutdown_started_.load() || low_battery_countdown_active_) {
+    return;
+  }
+  low_battery_countdown_active_ = true;
+  low_battery_grace_ticks_ = 0;
+  const int level = power_manager_ != nullptr ? power_manager_->GetLevel() : 0;
+  ESP_LOGW(TAG, "Low battery %d%% (<= %d%%), %d s to plug in charger",
+           level, kLowBatteryPercent, kLowBatteryGraceSeconds);
+  if (display_ != nullptr) {
+    char buf[64];
+    std::snprintf(buf, sizeof(buf), "电量低，请插充电\n%d 秒后关机",
+                  kLowBatteryGraceSeconds);
+    display_->ShowWarning(buf, 0);  // 0 = 常驻，由 1Hz 采样更新文字
+  }
+  // 语音先播，倒计时由 1Hz 采样推进。
+  Application::GetInstance().PlaySound(Lang::Sounds::OGG_LOW_BATTERY_SHUTDOWN);
+}
+
+void Mz95V1Board::CancelLowBatteryCountdown(bool charger_connected) {
+  if (!low_battery_countdown_active_) {
+    return;
+  }
+  low_battery_countdown_active_ = false;
+  low_battery_grace_ticks_ = 0;
+  if (display_ != nullptr) {
+    if (charger_connected) {
+      display_->ShowWarning("已连接充电，已取消关机", 2000);
+    } else {
+      static_cast<PmBoardDisplay *>(display_)->HideWarning();
+    }
+  }
+  ESP_LOGI(TAG, "Low battery countdown cancelled (%s)",
+           charger_connected ? "charger connected" : "battery recovered");
+}
+
+void Mz95V1Board::ExpireLowBatteryCountdown() {
+  if (!low_battery_countdown_active_) {
+    return;
+  }
+  if (IsDcInPowered()) {
+    CancelLowBatteryCountdown(true);
+    return;
+  }
+  low_battery_countdown_active_ = false;
+  if (low_battery_shutdown_started_.exchange(true)) {
+    return;
+  }
+  ESP_LOGE(TAG, "Low battery: %d s countdown expired, power off",
+           kLowBatteryGraceSeconds);
+  if (display_ != nullptr) {
+    static_cast<PmBoardDisplay *>(display_)->HideWarning();
+  }
+  // 记录「这次是低电自动关机」，避免下次插线自动开机。
+  {
+    Settings settings(kPowerNvsNamespace, true);
+    settings.SetInt(kLowBatteryOffKey, 1);
+  }
+  Application::GetInstance().Schedule([this]() {
+    power_off_started_.store(true);
+    automatic_power_off_.store(false);
+    CutPower();
+  });
 }
 
 // ------------------- 低电量关机后「插充电线不自动开机」 -------------------

@@ -106,14 +106,21 @@ private:
   std::atomic<bool> automatic_power_off_{false};
   int power_off_sound_wait_ms_ = 2000;
 
-  // 低电量（<=25%）保护：四阶段里 25% 就是最低档，低于 25% 关机，
-  // 先显示分格电量 + 播报关机提示音，再走正常关机流程。
+  // 低电量保护：<=25% 进入「空电」状态，先播低电语音，再给 10 秒倒计时；
+  // 期间插上充电线则取消，超时仍没充电则断电。
   static constexpr int kLowBatteryPercent = 25;
-  static constexpr int kLowBatteryConfirmSeconds = 3;
+  static constexpr int kLowBatteryGraceSeconds = 10;
   // low_battery_shutdown.ogg 约 2.3 s，留足余量等它播完再断电。
   static constexpr int kLowBatterySoundWaitMs = 4000;
+  // 电压兜底（过放保护）仍走原来的「告警 + 语音 + 断电」流程。
   void RequestLowBatteryShutdown(bool at_boot);
   void RunLowBatteryShutdown();
+  // 低电倒计时流程（开机和运行中统一）。
+  void BeginLowBatteryCountdown();
+  void CancelLowBatteryCountdown(bool charger_connected);
+  void ExpireLowBatteryCountdown();
+  bool low_battery_countdown_active_ = false;
+  int low_battery_grace_ticks_ = 0;
   int low_battery_ticks_ = 0;
   // 充电时常驻电池图标：只在跨档（25/50/75/100）时重绘。
   int last_charging_stage_ = -1;

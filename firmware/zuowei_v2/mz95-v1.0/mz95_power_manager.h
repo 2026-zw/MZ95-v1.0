@@ -110,6 +110,8 @@ class Mz95PowerManager {
 
   Status status_;
   int voltage_values_[kAverageCount] = {};
+  // 逐样本做充电压升补偿后的电压，单独一个平均窗口用于显示电量。
+  int level_values_[kAverageCount] = {};
   int voltage_count_ = 0;
   int voltage_index_ = 0;
   int ticks_ = 0;

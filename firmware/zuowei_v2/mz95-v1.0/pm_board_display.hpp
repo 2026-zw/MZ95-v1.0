@@ -284,11 +284,10 @@ public:
         pm_send_event(pm_, APP_EVT_DEVICE_STATE, &evt, sizeof(evt));
     }
 
-    // 四阶段电量：25% / 50% / 75% / 100%，对应 1~4 格。
-    //   25~49% -> 1 格(25%)   50~74% -> 2 格(50%)
-    //   75~99% -> 3 格(75%)   100%   -> 4 格(100%)   0/无效 -> 0 格
-    // 低于 25% 会触发低电关机，所以运行中最低就是 1 格（25%）。
-    // 电压估算本身不准（尤其充电时电压被抬高），界面只给这四档，不给精确百分比。
+    // 4 格从低到高对应 25/50/75/100：
+    //   <=25% -> 1 格   26~50% -> 2 格
+    //   51~75% -> 3 格  76~100% -> 4 格
+    // 只有 0/无效读数才全空（0 格）。
     static int PercentToBarLevel(int percent) {
         if (percent <= 0) {
             return 0;
@@ -296,16 +295,16 @@ public:
         if (percent > 100) {
             percent = 100;
         }
-        if (percent < 50) {
-            return 1;  // 25%
+        if (percent <= 25) {
+            return 1;
         }
-        if (percent < 75) {
-            return 2;  // 50%
+        if (percent <= 50) {
+            return 2;
         }
-        if (percent < 100) {
-            return 3;  // 75%
+        if (percent <= 75) {
+            return 3;
         }
-        return 4;      // 100%
+        return 4;
     }
 
     // 开机动画期间延后充电提示，避免顶层遮挡动画。
@@ -448,6 +447,10 @@ public:
         const bool overlay_was_visible =
             !lv_obj_has_flag(charging_overlay_, LV_OBJ_FLAG_HIDDEN);
         lv_obj_move_foreground(charging_overlay_);
+        if (warning_banner_ != nullptr) {
+            // 低电倒计时横幅要压在全屏电池浮层之上。
+            lv_obj_move_foreground(warning_banner_);
+        }
         lv_obj_remove_flag(charging_overlay_, LV_OBJ_FLAG_HIDDEN);
         if (!overlay_was_visible) {
             lv_anim_delete(charging_battery_, nullptr);
@@ -616,6 +619,32 @@ public:
         if (warning_timer_ != nullptr && duration_ms > 0) {
             esp_timer_start_once(warning_timer_,
                                  static_cast<uint64_t>(duration_ms) * 1000);
+        }
+    }
+
+    // 低电倒计时：只更新文字，不重建横幅（避免每秒重建造成闪烁）。
+    void UpdateWarningText(const char* message) {
+        if (display_ == nullptr || message == nullptr) {
+            return;
+        }
+        DisplayLockGuard lock(this);
+        if (warning_banner_ == nullptr) {
+            return;
+        }
+        lv_obj_t* label = lv_obj_get_child(warning_banner_, 0);
+        if (label != nullptr) {
+            lv_label_set_text(label, message);
+        }
+    }
+
+    void HideWarning() {
+        DisplayLockGuard lock(this);
+        if (warning_timer_ != nullptr) {
+            esp_timer_stop(warning_timer_);
+        }
+        if (warning_banner_ != nullptr) {
+            lv_obj_delete(warning_banner_);
+            warning_banner_ = nullptr;
         }
     }
 

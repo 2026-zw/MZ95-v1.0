@@ -31,6 +31,10 @@ constexpr int kCurvePermille[] = {714, 845, 881, 917, 952, 1000};
 constexpr int kCurvePercent[] = {0, 20, 40, 60, 80, 100};
 constexpr int kCurvePoints = sizeof(kCurvePercent) / sizeof(kCurvePercent[0]);
 
+// 插上充电线后充电电流会把端电压抬高（实测约 50mV）。计算显示电量时减掉，
+// 避免插线瞬间百分比跳变；原始电压仍用于日志和满电标定。
+constexpr int kChargingMvCompensation = 50;
+
 }  // namespace
 
 Mz95PowerManager::Mz95PowerManager(gpio_num_t dc_in_pin, adc_channel_t vbat_channel,
@@ -336,26 +340,37 @@ bool Mz95PowerManager::Sample() {
   const int instant_mv =
       static_cast<int>(pin_mv * (divider_upper_kohm_ + divider_lower_kohm_) / divider_lower_kohm_);
 
+  const bool external_power = IsExternalPower();
+
+  // 原始电压用于日志/低压保护/满电标定；显示电量用「逐样本补偿后」的平均：
+  // 每一帧先把充电压升减掉再进 8 点窗口，插拔瞬间补偿和平均严格同步，
+  // 短插几秒再拔也不会出现"先涨后降"。
+  const int level_instant_mv =
+      instant_mv - (external_power ? kChargingMvCompensation : 0);
   voltage_values_[voltage_index_] = instant_mv;
+  level_values_[voltage_index_] = level_instant_mv;
   voltage_index_ = (voltage_index_ + 1) % kAverageCount;
   if (voltage_count_ < kAverageCount) {
     voltage_count_++;
   }
   int sum = 0;
+  int level_sum = 0;
   for (int i = 0; i < voltage_count_; i++) {
     sum += voltage_values_[i];
+    level_sum += level_values_[i];
   }
   const int average_mv = sum / voltage_count_;
+  const int level_average_mv = level_sum / voltage_count_;
 
   status_.raw = raw;
   status_.pin_mv = pin_mv;
   status_.instant_battery_mv = instant_mv;
   status_.battery_mv = average_mv;
   status_.samples = voltage_count_;
-  status_.external_power = IsExternalPower();
+  status_.external_power = external_power;
   status_.valid = average_mv >= kMinPlausibleMv && average_mv <= kMaxPlausibleMv;
   // 有效电池读数的最低显示电量为 1%，不再出现 0%。
-  status_.level = status_.valid ? VoltageToLevel(average_mv) : 1;
+  status_.level = status_.valid ? VoltageToLevel(level_average_mv) : 1;
   // 已经判定充满后，只要仍接着外部电源就锁定显示 100%。
   if (status_.valid && status_.external_power && full_charge_detected_) {
     status_.level = 100;

@@ -48,6 +48,9 @@
 * **曲线校准**：`adc_cali_create_scheme_curve_fitting`（S3 支持），把 raw 直接换成 mV，消除片间误差；
   创建失败则退化成 `raw*3100/4095` 并打 warning。
 * **滑动平均**：8 点环形缓冲，抑制放音时的瞬时压降，避免电量数字乱跳。
+* **充电补偿**：插着 DC/USB 时，充电电流会把端电压抬高约 50mV（实测）。显示电量使用**逐样本补偿后的
+  独立平均窗口**：每一帧先减 `kChargingMvCompensation` 再进 8 点平均，插拔瞬间补偿与平均严格同步，
+  短插几秒再拔也不会"先涨后降"；原始电压窗口仍用于日志、低压保护和满电标定。
 * **饱和检测**：`raw >= 4095` 打 warning（分压电阻焊错/短路）。
 * **可信区间**：平均电压不在 **2000~4600mV** 时判定为 `INVALID`，日志打 `INVALID` 并且
   **电量显示为 `--`、绝不触发低压保护**。这条是为了区分「真的没电」和「没接电池/分压没焊/走线断」。
@@ -137,9 +140,9 @@ I Mz95Power: power source at boot: battery (GPIO16 level=0)
 | 使用方 | 接口 | 效果 |
 |---|---|---|
 | 无操作自动关机（`AutoShutdownTimer`） | `IsDcInPowered()` → `PowerManager::IsExternalPower()` | 「只在电池供电时关机」的判据统一到一处，实时读电平不缓存 |
-| 电量界面 | `PmBoardDisplay::PostBatteryStatus()` | **不再显示精确百分比**，改为 **4 档分格电量**：25~49%→1 格(25%)、50~74%→2 格(50%)、75~99%→3 格(75%)、100%→4 格(100%)（`PercentToBarLevel()`）。插着 DC/USB 时**常驻显示**（电量跨档才重绘），**聆听/说话/配网时自动让出屏幕**（`SetBatteryOverlaySuppressed()`），回到空闲再显示。电池图标本身用 LVGL 图元画（外框 `charging_body_` + 正极 `charging_tip_` ），格数直接填在外框内部（`charging_bars_[4]`），**不依赖图片素材**，几何尺寸集中在 `kBat*` 常量 |
-| 低电提示音 | `OnBatterySample()` | 电池供电且电量 **<25%** 持续 3 秒：先显示分格电量，再播 `low_battery_shutdown.ogg`，播完才断电 |
-| 开机低电量 | `Mz95V1Board::OnAudioServiceReady()` | 音频服务就绪后检查电量；**<25%** 时显示分格电量 + 播 `low_battery_shutdown.ogg`，随后自动关机，不再联网 |
+| 电量界面 | `PmBoardDisplay::PostBatteryStatus()` | **不再显示精确百分比**，分格规则：**≤25%→1 格**、26~50%→2 格、51~75%→3 格、**76~100%→4 格**（`PercentToBarLevel()`，4 格全用；只有 0/无效读数才全空）。插着 DC/USB 时**常驻显示**（电量跨档才重绘），**聆听/说话/配网时自动让出屏幕**（`SetBatteryOverlaySuppressed()`），回到空闲再显示。电池图标本身用 LVGL 图元画（外框 `charging_body_` + 正极 `charging_tip_` ），格数直接填在外框内部（`charging_bars_[4]`），**不依赖图片素材**，几何尺寸集中在 `kBat*` 常量 |
+| 低电提示音/倒计时 | `OnBatterySample()` | 电池供电且 **≤25%**：显示 1 格 → 先播 `low_battery_shutdown.ogg` → 顶层 toast 倒计时 **10 秒**（每秒更新）→ 期间插线则取消；超时 → 记 `lb_off` 并断电 |
+| 开机低电量 | `Mz95V1Board::OnAudioServiceReady()` | 开机检查 **≤25%** 时同样进入 10 秒倒计时（不再直接关机），继续正常启动，方便插线取消 |
 | MCP 设备状态 `battery.level/charging` | `Board::GetBatteryLevel()`（`WifiBoard::GetDeviceStatusJson` 走 `Board::GetInstance()`） | 仍上报 1~100 的百分比（只用于问答/日志，不参与界面显示） |
 | 低压保护 | `OnLowVoltageShutdown()` | 也先走低电量告警 + 语音流程，避免直接黑屏断电 |
 
